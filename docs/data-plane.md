@@ -63,10 +63,9 @@ pwsh -NoProfile -File benchmarks/Measure-Relay.ps1 -Mode Matrix -OutputDirectory
 - Intel I225-V 的 Generic AF_XDP 佇列生命週期通過，範圍為綁定、配置與回收描述符、等待、關閉。Native 模式在同一介面的 `XskBind` 回傳 `0x80070490`。
 - 7 回合配對的記憶體封包解析及 checksum 中位數從 116.76 降到 77.42 ns/packet，約少 33.7%。單執行緒 cycles 從 401.42 降到 269.03 cycles/packet。前後都處理同一輸入與驗證碼。 [封包微基準原始結果](../benchmarks/results/packet-replay-continuation.json)
 - IPv4 loopback 的 1 流與 16 流皆核對每流 8 MiB 的接收長度及 SHA-256。此項驗證使用本機 TCP 與應用程式雜湊。空白名單 idle 另行量測發行版程序。 [Loopback 結果](../benchmarks/results/loopback-goodput.json) · [Idle 結果](../benchmarks/results/idle-current.json)
-- 本機 Defender 對先前下載的 WinDivert 驅動套件記錄事件 1116／1117。實際 WinDivert 收發與停機排空、Windows Server Core SCM、雙機 CUBIC/BBRv3 與實體鏈路吞吐待驗收。
 
 ## 實機驗收
 
 實機驗收須同時保留系統、NIC、驅動、CPU topology、pacer、RTT、loss 與檔案完整性。先使用同速率與 RTT 的單流和多流，交替量測原生 CUBIC 與有接管證據的 BBRv3，再跨 NIC、NUMA 及 Processor Groups 測 aggregate。使用 ETW 或 NIC/對端封包時間戳比對 PPS、context switches、pacing jitter、重傳及 p50/p95/p99/p99.9。另測連線暴增、拔線、MTU/PMTU、飽和、裝置恢復、驅動錯誤、名單重載、SCM 啟停與同瓶頸公平性。
 
-目標矩陣涵蓋 2–256 個邏輯處理器、1–800 Gbps、1–300 ms RTT、0–5% loss。800 Gbps 是設計目標。逐 handle 多筆 overlapped I/O、NIC 硬體 RSS 綁定、共享傳輸 stack、GRO/LRO、主機 XDP steering 與實體鏈路零拷貝仍有實作或驗收缺口。
+雙機基準先用 1 GbE，再用 2.5 GbE 測試單流與多流，依序量測無損、延遲及延遲加丟包。記錄接收端的有效吞吐量與發送端 CPU 使用率，用來找出目前 WinDivert 資料面的持續吞吐上限。
