@@ -1,10 +1,12 @@
 [English](README.md) | [繁體中文](README.zh-TW.md)
 
-# bbr3-edge-relay
+# BBRV3 for Windows
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-orange) ![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
 Selective TCP sender-side accelerator for Windows Server x64, intended for off-site backups, replication and large uploads. Deploy only on the sender; the peer retains its existing TCP service and port. Manually selected IPv4 and IPv6 destinations are evaluated using handshake RTT and can be accelerated with Google BBRv3. This Rust 2024 project is a **0.1.1 development preview**: nonempty allowlist, Windows Service Control Manager (SCM) and two-host transfer acceptance remain outstanding. Detailed [data-plane architecture and validation](docs/data-plane.md) is available in Traditional Chinese.
+
+The executable and Cargo package are named `bbr3-edge-relay`.
 
 ## Contents
 

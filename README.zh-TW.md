@@ -1,12 +1,14 @@
 [English](README.md) | [繁體中文](README.zh-TW.md)
 
-# bbr3-edge-relay
+# BBRV3 for Windows
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-orange) ![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
 Windows Server x64 的選擇性 TCP 發送端加速器。適合由本機發起的異地備份、資料複寫與大檔上傳。只要在發送端部署，對端沿用原本的 TCP 服務與連接埠。程式接受手動指定的 IPv4 或 IPv6，依新連線的握手 RTT 決定是否使用 Google BBRv3。Rust 2024，開發預覽版 0.1.1。
 
 主機加速使用 WinDivert。完整的收發路徑、效能變更與驗收範圍見 [資料面架構與驗證](docs/data-plane.md)。在實驗室完成非空白名單、SCM 與雙機傳輸驗收前，將此版本視為開發預覽版。
+
+執行檔與 Cargo 套件名稱為 `bbr3-edge-relay`。
 
 ## 目錄
 
