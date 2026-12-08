@@ -18,6 +18,7 @@ Windows Server x64 的選擇性 TCP 發送端加速器。適合由本機發起�
 - [部署至 Server Core](#在-server-core-執行)
 - [指標與容量](#指標與容量)
 - [雙機 A/B 基準](#雙機-ab-基準windows-cubic-對-bbrv3)
+- [本機基準結果與限制](#本機基準結果與限制)
 - [控制器差分測試](#重現控制器差分測試)
 - [原始碼與授權](#原始碼與授權)
 
@@ -71,7 +72,7 @@ flowchart TD
 
 ## 控制器與單位
 
-控制器鎖定 Google `bbr-v3-2026-09-16-01`，commit `674859761ded9f32690c7bdaf22ef585531452ed`。選定的規格為這次上游發行的 C 程式。Rust 固定點模型實作在 `vendor/bbr`，透過 `src/engine/bbrv3.rs` 與 TCP scoreboard 相接。[Google 原始碼](https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c) · [Rust port](https://crates.io/crates/bbr/0.2.1)
+控制器鎖定 Google `bbr-v3-2026-09-16-01`，commit `674859761ded9f32690c7bdaf22ef585531452ed`。選定的規格為這次上游發行的 C 程式。Rust 固定點模型實作在 `vendor/bbr`，透過 `src/engine/bbrv3.rs` 與 TCP scoreboard 相接。[Google 原始碼](https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c) · [Rust port](vendor/bbr)
 
 | 項目 | 此版本的行為 |
 | --- | --- |
@@ -82,7 +83,7 @@ flowchart TD
 | 損失與 ECN | 上游對接近 2% 的損失門檻使用 8-bit 定點比率，配合探測與恢復狀態調整頻寬及 inflight 上下限。遙測用每回合 1/16 的 EMA，獨立於控制器決策。此發行版已移除先前版本的專用 ECN 控制路徑。分割連線關閉 ECN 協商，`ecn_alpha` 回傳 `null`。 |
 | Pacing | 各工作者依自己持有的期限排程，使用 Windows 可等待計時器及佇列事件。接近期限時可在設定上限內自適應自旋，預設最多 40 µs。WAN 產生的封包立即提交。 |
 
-Rust TCP 資料面使用 `tcpip` 的 ACK/SACK 記分板、RACK/TLP 損失復原與 PRR。整合層追蹤實際分段末端、首次交付以及重傳的在途數。傳給 BBR 的單位是封包。小寫 `bps` 表示 bits/s，TCP pacing API 內部使用 bytes/s。C 差分測試對照控制器決策。Windows 排程、驅動佇列、NIC 與 WAN 的行為需另外測量。[TCP 堆疊](https://crates.io/crates/tcpip/0.2.0) · [Windows QPC](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
+Rust TCP 資料面使用 `tcpip` 的 ACK/SACK 記分板、RACK/TLP 損失復原與 PRR。整合層追蹤實際分段末端、首次交付以及重傳的在途數。傳給 BBR 的單位是封包。小寫 `bps` 表示 bits/s，TCP pacing API 內部使用 bytes/s。C 差分測試對照控制器決策。Windows 排程、驅動佇列、NIC 與 WAN 的行為需另外測量。[TCP 堆疊](vendor/tcpip) · [Windows QPC](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
 ## 在 Server Core 執行
 

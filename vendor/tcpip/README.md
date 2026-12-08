@@ -2,7 +2,7 @@
 
 A TCP/IP stack in user space for Rust: packets in, sockets out.
 
-![Where it sits](assets/datapath.svg)
+![Where it sits](https://raw.githubusercontent.com/kirklin/tcpip/5557200cad352fe0c37c8fa391ef215257dca57d/assets/datapath.svg)
 
 - TCP, UDP, ICMP and raw sockets over IPv4 and IPv6, on IP or Ethernet interfaces
 - Segments of up to 64 KiB taken and handed over whole
@@ -42,11 +42,11 @@ Features: `tokio` (default) for `drive`, `xtun` for xtun devices, `pcap` for cap
 
 ## Design
 
-![TCP takes segments whole](assets/segments.svg)
+![TCP takes segments whole](https://raw.githubusercontent.com/kirklin/tcpip/5557200cad352fe0c37c8fa391ef215257dca57d/assets/segments.svg)
 
-![Shards and ports](assets/shards.svg)
+![Shards and ports](https://raw.githubusercontent.com/kirklin/tcpip/5557200cad352fe0c37c8fa391ef215257dca57d/assets/shards.svg)
 
-![Architecture](assets/architecture.svg)
+![Architecture](https://raw.githubusercontent.com/kirklin/tcpip/5557200cad352fe0c37c8fa391ef215257dca57d/assets/architecture.svg)
 
 ## Protocols
 
@@ -60,7 +60,7 @@ Features: `tokio` (default) for `drive`, `xtun` for xtun devices, `pcap` for cap
 
 ## Performance
 
-![TCP throughput](assets/throughput.svg)
+![TCP throughput](https://raw.githubusercontent.com/kirklin/tcpip/5557200cad352fe0c37c8fa391ef215257dca57d/assets/throughput.svg)
 
 `node scripts/bench.ts`, in a Linux container, medians of three rounds:
 
@@ -85,6 +85,6 @@ Segments: the interface carries segments of 64 KiB. MTU: packets of 1,500 bytes,
 cargo test --workspace
 ```
 
-![Against nine kernels](assets/systems.svg)
+![Against nine kernels](https://raw.githubusercontent.com/kirklin/tcpip/5557200cad352fe0c37c8fa391ef215257dca57d/assets/systems.svg)
 
 `node scripts/linux.ts`, `android.ts`, `apple.ts`, `vm.ts <system>` and `windows.ts <user@address>` run the tests on each system. They make their machines with the scripts of [xtun](https://github.com/kirklin/xtun), and expect a checkout of it next to this one, at `../xtun`.

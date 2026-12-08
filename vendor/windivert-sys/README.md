@@ -11,12 +11,12 @@ This projects allows you to use
 two crates:
 
 - `windivert-sys`
-  [![crates.io](https://img.shields.io/crates/v/windivert-sys)](https://crates.io/crates/windivert-sys)
+  [![crates.io](https://img.shields.io/crates/v/windivert-sys)](https://docs.rs/crate/windivert-sys/latest)
   [![docs](https://docs.rs/windivert-sys/badge.svg)](https://docs.rs/windivert-sys/)
   [![dependency status](https://deps.rs/repo/github/Rubensei/windivert-rust/status.svg?path=windivert-sys)](https://deps.rs/repo/github/Rubensei/windivert-rust?path=windivert-sys):
   Crate providing raw bindings to the WinDivert user mode library.
 - `windivert`
-  [![crates.io](https://img.shields.io/crates/v/windivert)](https://crates.io/crates/windivert)
+  [![crates.io](https://img.shields.io/crates/v/windivert)](https://docs.rs/crate/windivert/latest)
   [![docs](https://docs.rs/windivert/badge.svg)](https://docs.rs/windivert/)
   [![dependency status](https://deps.rs/repo/github/Rubensei/windivert-rust/status.svg?path=windivert)](https://deps.rs/repo/github/Rubensei/windivert-rust?path=windivert):
   (WIP) Built on top of `windivert-sys` and providing a friendlier Rust API and

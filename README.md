@@ -65,7 +65,7 @@ flowchart TD
 
 ## BBRv3 controller
 
-Pinned to Google `bbr-v3-2026-09-16-01`, commit `674859761ded9f32690c7bdaf22ef585531452ed`, whose C implementation defines the selected specification. The fixed-point Rust model in `vendor/bbr` connects via `src/engine/bbrv3.rs` to the TCP scoreboard. [Google source](https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c) · [Rust port](https://crates.io/crates/bbr/0.2.1)
+Pinned to Google `bbr-v3-2026-09-16-01`, commit `674859761ded9f32690c7bdaf22ef585531452ed`, whose C implementation defines the selected specification. The fixed-point Rust model in `vendor/bbr` connects via `src/engine/bbrv3.rs` to the TCP scoreboard. [Google source](https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c) · [Rust port](vendor/bbr)
 
 | Component | Behavior |
 | --- | --- |
@@ -76,7 +76,7 @@ Pinned to Google `bbr-v3-2026-09-16-01`, commit `674859761ded9f32690c7bdaf22ef58
 | Loss / ECN | Upstream uses 8-bit fixed-point loss near 2% to adjust bandwidth and inflight bounds with probe/recovery state. Telemetry's per-round 1/16 EMA is separate. The dedicated ECN path was removed; split connections disable ECN negotiation and `ecn_alpha` is `null`. |
 | Pacing | Per-worker deadlines use Windows waitable timers and queue events. Adaptive spinning is capped, by default at 40 µs; WAN packets are submitted immediately. |
 
-The `tcpip` data plane uses ACK/SACK scoreboard, RACK/TLP and PRR; integration tracks segment ends, first delivery and retransmitted inflight. BBR units are packets. `bps` means bits/s; the TCP pacing API uses bytes/s. C differential tests compare controller decisions; Windows scheduling, driver queues, NIC and WAN behavior require separate measurements. [TCP stack](https://crates.io/crates/tcpip/0.2.0) · [Windows QPC](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
+The `tcpip` data plane uses ACK/SACK scoreboard, RACK/TLP and PRR; integration tracks segment ends, first delivery and retransmitted inflight. BBR units are packets. `bps` means bits/s; the TCP pacing API uses bytes/s. C differential tests compare controller decisions; Windows scheduling, driver queues, NIC and WAN behavior require separate measurements. [TCP stack](vendor/tcpip) · [Windows QPC](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
 ## Server Core deployment
 
