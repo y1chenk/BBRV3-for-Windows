@@ -1,0 +1,34 @@
+bbr
+Copyright 2025-2026 Zk2u
+
+Original Rust code, examples, test adapters, documentation, and configuration
+are available under either the MIT License or the Apache License, Version 2.0,
+at your option. See LICENSE-MIT and LICENSE-APACHE. The Cargo license field
+describes these terms for the original code, not the third-party file below.
+
+Third-party test reference
+
+The package includes tests/reference/tcp_bbr3.c from Google's public BBRv3
+release bbr-v3-2026-09-16-01, commit
+674859761ded9f32690c7bdaf22ef585531452ed:
+https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c
+
+The source retains its SPDX identifier GPL-2.0 OR BSD-3-Clause and all upstream
+notices. This package uses the BSD-3-Clause option. These upstream terms do
+not change under the original code's MIT OR Apache-2.0 license choice.
+The file serves as a test oracle and is not compiled into the Rust library.
+
+The source's MODULE_AUTHOR declarations identify:
+Van Jacobson <vanj@google.com>
+Neal Cardwell <ncardwell@google.com>
+Yuchung Cheng <ycheng@google.com>
+Soheil Hassas Yeganeh <soheil@google.com>
+Priyaranjan Jha <priyarjha@google.com>
+Yousuk Seung <ysseung@google.com>
+Kevin Yang <yyd@google.com>
+Arjun Roy <arjunroy@google.com>
+David Morley <morleyd@google.com>
+
+The upstream BSD license text remains in
+tests/reference/LICENSE-BSD-3-Clause. Retain that license and the upstream
+notices when redistributing the reference or binaries compiled from it.

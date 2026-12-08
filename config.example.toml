@@ -1,0 +1,28 @@
+# Add IPv4 or IPv6 addresses of remote TCP peers, e.g. ["192.0.2.10", "2001:db8::10"].
+# An empty allowlist selects no traffic.
+target_ips = []
+rtt_gate_ms = 50
+probe_timeout_ms = 1000
+max_flows = 64
+# Process-wide TCP buffer budget, divided across workers.
+buffer_limit_mib = 256
+# Maximum combined buffer lease for both legs of one flow.
+per_flow_limit_mib = 128
+
+[runtime]
+# 0 selects one worker per physical core up to max_flows and 256.
+workers = 0
+pin_cores = true
+# Maximum packet count per WinDivert operation (1 through 255).
+batch_packets = 32
+capture_pool_slots = 3
+queue_batches = 16
+# Process-wide packet arena budget, divided across workers.
+io_limit_mib = 128
+
+[pacer]
+# Upper bound for adaptive spinning near a pacing deadline. 0 only waits.
+spin_window_us = 40
+
+[telemetry]
+listen = "127.0.0.1:9090"

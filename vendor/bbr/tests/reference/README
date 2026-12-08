@@ -1,0 +1,81 @@
+Executable BBRv3 reference
+=========================
+
+tcp_bbr3.c is the unmodified Google BBR source from release
+bbr-v3-2026-09-16-01, commit 674859761ded9f32690c7bdaf22ef585531452ed:
+https://raw.githubusercontent.com/google/bbr/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c
+
+The source identifies its authors in its MODULE_AUTHOR declarations. Its SPDX identifier is GPL-2.0 OR BSD-3-Clause.
+This test harness uses the BSD-3-Clause option. LICENSE-BSD-3-Clause is the unchanged license document from the same upstream revision.
+The original source and author declarations remain intact. The root NOTICE also lists the upstream authors and source revision.
+These upstream terms remain separate from the original code's MIT OR Apache-2.0 license choice.
+
+compat.h and oracle.c are Copyright 2025-2026 Zk2u, under MIT OR Apache-2.0 at your option.
+See the root LICENSE-MIT, LICENSE-APACHE, and NOTICE files for the original code's terms and notices.
+
+The Rust unit test creates algorithm.inc in a temporary directory, excluding
+only kernel includes, inet_diag reporting and module registration. All control
+functions, including offload sizing and earliest-departure calculations, are
+compiled verbatim. No expected controller outputs are embedded in the shim.
+The test deletes its executable and generated include when it finishes.
+
+Requirements: a GNU C11-compatible compiler available as cc, or the executable
+named by CC. Clang on macOS and GCC/Clang on Linux support the C extensions
+used here. CC names a single executable, not a shell command with arguments.
+The suite needs no network access, extra crates, Linux headers or privileges.
+The reference uses 64-bit unsigned long for pacing rates; the supported test
+hosts are 64-bit macOS/Linux, matching the library's development platforms.
+
+Environment mapping
+-------------------
+
+TCP packet units map directly to Transport packet units. TCP's scaled SRTT is
+provided as observed_us*8, with Some(0) mapped to raw 1 and None to raw 0.
+A missing min RTT maps to UINT32_MAX. GSO_LEGACY_MAX_SIZE is 65536 and the
+pacing shift is 10. The Rust transport computes send_quantum from the same
+pacing rate, min RTT, MSS, GSO maximum and trace-supplied minimum TSO segments.
+Thus low-RTT and offload allowances are real environment-derived inputs, not
+removed controller calculations. Departure timestamps map from microseconds
+to the kernel's nanosecond fields. Most traces supply zero random draws. The
+randomized scheduling trace sets BBR_ORACLE_RANDOM=1 for the oracle and supplies
+the same deterministic 32-bit generator to Rust. This exercises nonzero draws,
+their order, and the resulting probe schedules without nondeterministic tests.
+
+ACK, delivery and phase timestamps use monotonic microseconds. HZ and jiffies
+are explicit event inputs: tests use HZ=1000000 and HZ=1000. The latter tests
+strict timer boundaries independently of microsecond phase clocks. TCP's
+u32 cumulative delivery and app-limited markers compare against the low 32
+bits of the Rust u64 counters. Traces cross those boundaries without resetting
+the controller. Valid delivery intervals are independent of packet RTT.
+
+Trace protocol
+--------------
+
+Each input line contains 35 unsigned decimal fields, in this order:
+  operation, now_us, cumulative_delivered, flight, cwnd_override,
+  mss, max_pacing, cwnd_limited, srtt_or_U32MAX, min_rtt_or_U32MAX,
+  congestion_state, app_limited_boundary_low32, cwnd_clamp, prior_cwnd,
+  minimum_tso_segments, next_departure_us, now_ticks, timer_hz,
+  sample_delivered_or_U64MAX, sample_interval_or_zero,
+  sample_prior_delivered, sample_rtt_or_U32MAX, newly_acked, newly_lost,
+  prior_in_flight, tx_in_flight, sampled_lost, sample_app_limited,
+  ack_delayed, acking_tlp, loss_packet_count_or_zero,
+  loss_tx_in_flight, loss_sampled_lost, loss_app_limited, tlp_app_limited.
+
+Operations: 0 init, 1 ACK, 2 packet loss, 3 congestion-state transition,
+4 undo, 5 transmission restart, 6 TLP recovery, 7 disable the next fast path.
+Operation 7 clears only the eligibility flag, allowing the same actual source
+code to exercise the slower path; it does not assign controller modes or
+fabricate decisions. cwnd_override=0 preserves the previous controller output.
+The oracle owns its cwnd/pacing/controller state between events; Rust results
+are never used as oracle expected outputs. A zero loss packet count models a
+reneged packet lacking valid send-time delivery metadata. Loss samples map to
+current cumulative losses minus the packet's send-time loss counter.
+
+One output line follows each event. Its numeric fields are listed, in exact
+order, by FIELDS in src/v3/tests.rs and the values array in oracle.c. They
+cover cwnd/pacing, mode/phase/gains, bandwidth and inflight bounds, plateau
+and round decisions, first-loss undo snapshots, ProbeRTT deadlines, delivery
+and ACK aggregation filters, app-limited marking, fast-ACK and ssthresh hooks,
+and the actual undo return value. Each event is compared field-by-field with
+a scenario name, event number and original input line in failure messages.

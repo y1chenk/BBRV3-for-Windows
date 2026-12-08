@@ -1,0 +1,142 @@
+{
+  "scope": "IPv4 loopback and application SHA-256, with no relay or NIC measurements",
+  "controller_verified": false,
+  "mib_per_flow": 8,
+  "trials": [
+    {
+      "flows": 1,
+      "received_bytes": 8388608,
+      "elapsed_s": 0.020649,
+      "receiver_goodput_bps": 3249981306.600804,
+      "streams": [
+        {
+          "flow": 1,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.020649,
+          "goodput_bps": 3249981306.600804,
+          "sha256": "aa708e69c85fbe23938eaea4b90d25b9686f44f4d51a53917727068670fc147d"
+        }
+      ]
+    },
+    {
+      "flows": 16,
+      "received_bytes": 134217728,
+      "elapsed_s": 0.0493102,
+      "receiver_goodput_bps": 21775247798.629898,
+      "streams": [
+        {
+          "flow": 1,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.046463,
+          "goodput_bps": 1444350644.5989282,
+          "sha256": "aa708e69c85fbe23938eaea4b90d25b9686f44f4d51a53917727068670fc147d"
+        },
+        {
+          "flow": 2,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.045174,
+          "goodput_bps": 1485563908.4429097,
+          "sha256": "67cb5cc021f902fd7c527c71786684beae00c8a1d15d4e38ffa68484aa57870f"
+        },
+        {
+          "flow": 3,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0417537,
+          "goodput_bps": 1607255500.7101169,
+          "sha256": "5cb4ef991acf4d4291529a932dd48c87dcc92379305fb8d24b62b90cc8186f1f"
+        },
+        {
+          "flow": 4,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0456728,
+          "goodput_bps": 1469339825.891997,
+          "sha256": "a6504f6454cbbabdf1cbc00198f23984ed5de074d69afcc983e0f467463a2b15"
+        },
+        {
+          "flow": 5,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0433841,
+          "goodput_bps": 1546853893.4771032,
+          "sha256": "541be307ca6b3e5a02c6da20d5a938db8edae8d860bcf627f644cafe096ee5b4"
+        },
+        {
+          "flow": 6,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0447125,
+          "goodput_bps": 1500897154.039698,
+          "sha256": "663524f3f3e3647faf674493c1d6c2c32f8d7a552a584be8a1eb5b0ae751ca03"
+        },
+        {
+          "flow": 7,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0439916,
+          "goodput_bps": 1525492684.9671302,
+          "sha256": "780e382fc0b759c7d5bddfbb0df90607828e2cf3c7dd648ce2d2d0fc4f36cf3a"
+        },
+        {
+          "flow": 8,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0442543,
+          "goodput_bps": 1516437137.1821494,
+          "sha256": "5e70bbb4f4c6e46adc365d985a1afa033575f709b6c08a079d595c9e5e38921d"
+        },
+        {
+          "flow": 9,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0493102,
+          "goodput_bps": 1360952987.4143686,
+          "sha256": "b20935105e309c33f4d3698561cc982c334ffbca7b6e71992be203cdaaac6c3d"
+        },
+        {
+          "flow": 10,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0337343,
+          "goodput_bps": 1989336194.9114106,
+          "sha256": "99132a0ff80d93b9a5a1bd90522c4d55743b9721df9d0c14902cc9a7e54d7810"
+        },
+        {
+          "flow": 11,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0432874,
+          "goodput_bps": 1550309420.293203,
+          "sha256": "9ed66a5a59b9c4ca80dc0238a107220eb5ce0caf96857c4c569ee7c493eb60f3"
+        },
+        {
+          "flow": 12,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0461773,
+          "goodput_bps": 1453286874.71983,
+          "sha256": "dcaf5871cec26130aed1719d993f8cea2cee480606864e38b2530712137e712d"
+        },
+        {
+          "flow": 13,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0344762,
+          "goodput_bps": 1946527285.4897003,
+          "sha256": "13b1fc629427fac5f99a3110d613a406b4eb05d7c51a54ba07674f71859be5ae"
+        },
+        {
+          "flow": 14,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0356198,
+          "goodput_bps": 1884032588.6164436,
+          "sha256": "43b218c3ed0f25f858ec83f56cbdb8184e4c9482045d63f8983f42301a0ecebe"
+        },
+        {
+          "flow": 15,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0354567,
+          "goodput_bps": 1892699094.952435,
+          "sha256": "e1b8cc394621d4b2ab2e49e1ed1c2e6c452717065105b70e3dbbaf6db542adae"
+        },
+        {
+          "flow": 16,
+          "received_bytes": 8388608,
+          "elapsed_s": 0.0362772,
+          "goodput_bps": 1849890950.7900279,
+          "sha256": "af1967a8b1e658956c516910e0a48984ec077c02417a360dd35077fe3a420c72"
+        }
+      ]
+    }
+  ]
+}

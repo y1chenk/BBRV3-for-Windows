@@ -1,0 +1,37 @@
+[package]
+name = "bbr"
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.88"
+authors = ["Zk2u <git@zk2u.com>"]
+license = "MIT OR Apache-2.0"
+description = "Allocation-free no_std BBRv3 congestion control"
+repository = "https://git.zk2u.com/Zk2u/bbr"
+readme = "README.md"
+publish = ["crates-io", "zk2u"]
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/NOTICE",
+    "/rustfmt.toml",
+    "src/lib.rs",
+    "src/v3/mod.rs",
+    "src/v3/tests.rs",
+    "examples/basic.rs",
+    "examples/mem_transport.rs",
+    "tests/reference/README",
+    "tests/reference/tcp_bbr3.c",
+    "tests/reference/compat.h",
+    "tests/reference/oracle.c",
+    "tests/reference/LICENSE-BSD-3-Clause",
+]
+
+[dependencies]
+
+[dev-dependencies]
+rand = "0.9.1"
+kanal = "0.1"
+core_affinity = "0.8"

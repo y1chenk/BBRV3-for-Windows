@@ -1,0 +1,123 @@
+{
+  "scope": "single-thread in-memory IPv4/TCP parse, validate, rewrite and checksum",
+  "windows": "10.0.26300",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-pc-windows-msvc\nrelease: 1.100.0\nLLVM version: 23.1.5",
+  "rounds": 4096,
+  "repetitions": 7,
+  "samples": {
+    "before": [
+      {
+        "operations": 1048576,
+        "wall_ns": 111811700,
+        "thread_cycles": 389924460,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 111527600,
+        "thread_cycles": 389299732,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 196708400,
+        "thread_cycles": 686348078,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 111762800,
+        "thread_cycles": 390088328,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 111779100,
+        "thread_cycles": 390142835,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 111556700,
+        "thread_cycles": 389404897,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 111447100,
+        "thread_cycles": 389071224,
+        "allocation_calls": 0,
+        "check": 21908291584
+      }
+    ],
+    "after": [
+      {
+        "operations": 1048576,
+        "wall_ns": 66285800,
+        "thread_cycles": 231375475,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 115743500,
+        "thread_cycles": 403815556,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 65370400,
+        "thread_cycles": 228207469,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 83035100,
+        "thread_cycles": 289538341,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 65350500,
+        "thread_cycles": 228127801,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 65377400,
+        "thread_cycles": 228227034,
+        "allocation_calls": 0,
+        "check": 21908291584
+      },
+      {
+        "operations": 1048576,
+        "wall_ns": 65258400,
+        "thread_cycles": 227844440,
+        "allocation_calls": 0,
+        "check": 21908291584
+      }
+    ]
+  },
+  "medians": {
+    "before": {
+      "ns_per_packet": 106.58531188964844,
+      "cycles_per_packet": 371.8609428405762,
+      "allocation_calls": 0
+    },
+    "after": {
+      "ns_per_packet": 62.34874725341797,
+      "cycles_per_packet": 217.65426063537598,
+      "allocation_calls": 0
+    }
+  }
+}

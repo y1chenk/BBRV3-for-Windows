@@ -1,0 +1,15 @@
+/target/
+*.exe
+*.pdb
+config.toml
+!config.example.toml
+/.config.toml.lock
+/.config.toml.*.tmp
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+/WinDivert.dll
+/WinDivert64.sys
+
+!/.cargo/config.toml

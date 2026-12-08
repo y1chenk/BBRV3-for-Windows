@@ -1,0 +1,10 @@
+{
+  "exe_sha256": "01de821666c9f93102caf51ad70ad26fe2c7e6f21e52f4519c6bab55f1bf0cf4",
+  "duration_s": 30.000241400004597,
+  "cpu_s": 0.0,
+  "cycles": 38184889,
+  "percent_of_one_logical_cpu": 0.0,
+  "flows": 0,
+  "targets": 0,
+  "scope": "whole process, including telemetry and configuration reload"
+}
