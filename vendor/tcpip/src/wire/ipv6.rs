@@ -33,7 +33,15 @@ pub struct Header {
 impl Header {
     /// A header for a payload of `payload_len` bytes.
     pub fn new(src: Ipv6Addr, dst: Ipv6Addr, next_header: u8, payload_len: usize) -> Header {
-        Header { traffic_class: 0, flow_label: 0, payload_len, next_header, hop_limit: 64, src, dst }
+        Header {
+            traffic_class: 0,
+            flow_label: 0,
+            payload_len,
+            next_header,
+            hop_limit: 64,
+            src,
+            dst,
+        }
     }
 
     /// Reads the fixed header at the start of `data`, which may have bytes behind the packet.
@@ -65,7 +73,11 @@ impl Header {
     /// Writes the header into the first [`HEADER_LEN`] bytes of `out`.
     pub fn emit(&self, out: &mut [u8]) {
         assert!(self.payload_len <= 0xffff && self.flow_label <= 0x000f_ffff);
-        put32(out, 0, 6 << 28 | u32::from(self.traffic_class) << 20 | self.flow_label);
+        put32(
+            out,
+            0,
+            6 << 28 | u32::from(self.traffic_class) << 20 | self.flow_label,
+        );
         put16(out, 4, self.payload_len as u16);
         out[6] = self.next_header;
         out[7] = self.hop_limit;
@@ -90,7 +102,11 @@ pub struct Fragment {
 impl Fragment {
     /// Writes the header into the first [`FRAGMENT_LEN`] bytes of `out`.
     pub fn emit(&self, out: &mut [u8]) {
-        assert!(self.offset.is_multiple_of(8) && self.offset <= 0xfff8, "a fragment at byte {}", self.offset);
+        assert!(
+            self.offset.is_multiple_of(8) && self.offset <= 0xfff8,
+            "a fragment at byte {}",
+            self.offset
+        );
         out[0] = self.next_header;
         out[1] = 0;
         put16(out, 2, self.offset as u16 | u16::from(self.more));
@@ -163,8 +179,20 @@ fn options(packet: &[u8], start: usize, len: usize) -> std::result::Result<(), R
             match kind >> 6 {
                 0 => {}
                 1 => return Err(Refused::Dropped),
-                2 => return Err(Refused::Problem { code: PROBLEM_OPTION, pointer: at as u32, even_multicast: true }),
-                _ => return Err(Refused::Problem { code: PROBLEM_OPTION, pointer: at as u32, even_multicast: false }),
+                2 => {
+                    return Err(Refused::Problem {
+                        code: PROBLEM_OPTION,
+                        pointer: at as u32,
+                        even_multicast: true,
+                    });
+                }
+                _ => {
+                    return Err(Refused::Problem {
+                        code: PROBLEM_OPTION,
+                        pointer: at as u32,
+                        even_multicast: false,
+                    });
+                }
             }
         }
         at += 2 + size;
@@ -183,7 +211,11 @@ pub fn walk(packet: &[u8], header: &Header) -> std::result::Result<Upper, Refuse
     // Set once the first fragment's header has been passed: what follows must all be here.
     let mut first: Option<(Upper, bool)> = None;
     let cut = |first: &Option<(Upper, bool)>| match first {
-        Some(_) => Refused::Problem { code: PROBLEM_FIRST_FRAGMENT, pointer: 0, even_multicast: false },
+        Some(_) => Refused::Problem {
+            code: PROBLEM_FIRST_FRAGMENT,
+            pointer: 0,
+            even_multicast: false,
+        },
         None => Refused::Dropped,
     };
     loop {
@@ -191,7 +223,11 @@ pub fn walk(packet: &[u8], header: &Header) -> std::result::Result<Upper, Refuse
             protocol::HOP_BY_HOP | protocol::DESTINATION | protocol::ROUTING => {
                 if next == protocol::HOP_BY_HOP && at != HEADER_LEN {
                     // Hop-by-hop options come first or not at all.
-                    return Err(Refused::Problem { code: PROBLEM_NEXT_HEADER, pointer: named_at as u32, even_multicast: false });
+                    return Err(Refused::Problem {
+                        code: PROBLEM_NEXT_HEADER,
+                        pointer: named_at as u32,
+                        even_multicast: false,
+                    });
                 }
                 if at + 8 > end {
                     return Err(cut(&first));
@@ -204,7 +240,11 @@ pub fn walk(packet: &[u8], header: &Header) -> std::result::Result<Upper, Refuse
                     // No routing type is processed here: one with segments left cannot be
                     // delivered, one without is passed over (RFC 8200, section 4.4; RFC 5095).
                     if packet[at + 3] != 0 {
-                        return Err(Refused::Problem { code: PROBLEM_FIELD, pointer: at as u32 + 2, even_multicast: false });
+                        return Err(Refused::Problem {
+                            code: PROBLEM_FIELD,
+                            pointer: at as u32 + 2,
+                            even_multicast: false,
+                        });
                     }
                 } else {
                     options(packet, at, len)?;
@@ -222,8 +262,18 @@ pub fn walk(packet: &[u8], header: &Header) -> std::result::Result<Upper, Refuse
                     return Err(Refused::Dropped);
                 }
                 let field = get16(packet, at + 2);
-                let fragment = Fragment { next_header: packet[at], offset: usize::from(field & 0xfff8), more: field & 1 != 0, id: get32(packet, at + 4) };
-                let upper = Upper { protocol: fragment.next_header, offset: at + FRAGMENT_LEN, fragment: Some(fragment), fragment_named_at: named_at };
+                let fragment = Fragment {
+                    next_header: packet[at],
+                    offset: usize::from(field & 0xfff8),
+                    more: field & 1 != 0,
+                    id: get32(packet, at + 4),
+                };
+                let upper = Upper {
+                    protocol: fragment.next_header,
+                    offset: at + FRAGMENT_LEN,
+                    fragment: Some(fragment),
+                    fragment_named_at: named_at,
+                };
                 if fragment.offset != 0 {
                     return Ok(upper);
                 }
@@ -237,7 +287,12 @@ pub fn walk(packet: &[u8], header: &Header) -> std::result::Result<Upper, Refuse
             _ => {
                 return Ok(match first {
                     Some((upper, true)) => upper,
-                    _ => Upper { protocol: next, offset: at, fragment: None, fragment_named_at: 0 },
+                    _ => Upper {
+                        protocol: next,
+                        offset: at,
+                        fragment: None,
+                        fragment_named_at: 0,
+                    },
                 });
             }
         }
@@ -251,7 +306,12 @@ mod tests {
     use super::*;
 
     fn packet(next_header: u8, rest: &[u8]) -> (Vec<u8>, Header) {
-        let header = Header::new("fe80::1".parse().unwrap(), "ff02::1".parse().unwrap(), next_header, rest.len());
+        let header = Header::new(
+            "fe80::1".parse().unwrap(),
+            "ff02::1".parse().unwrap(),
+            next_header,
+            rest.len(),
+        );
         let mut packet = vec![0u8; HEADER_LEN];
         header.emit(&mut packet);
         packet.extend_from_slice(rest);
@@ -266,7 +326,15 @@ mod tests {
         bytes.extend_from_slice(&[1, 2, 3, 4, 0xee]);
         let header = Header::parse(&bytes).unwrap();
         assert_eq!((header.traffic_class, header.flow_label), (0xab, 0xcdef0));
-        assert_eq!((header.payload_len, header.next_header, header.hop_limit, header.total_len()), (4, 17, 3, 44));
+        assert_eq!(
+            (
+                header.payload_len,
+                header.next_header,
+                header.hop_limit,
+                header.total_len()
+            ),
+            (4, 17, 3, 44)
+        );
         assert_eq!(header.src.to_string(), "2001:db8::1");
         let mut out = [0u8; HEADER_LEN];
         header.emit(&mut out);
@@ -280,7 +348,15 @@ mod tests {
     #[test]
     fn a_packet_without_extensions_ends_at_its_fixed_header() {
         let (packet, header) = packet(protocol::TCP, &[0; 20]);
-        assert_eq!(walk(&packet, &header), Ok(Upper { protocol: protocol::TCP, offset: 40, fragment: None, fragment_named_at: 0 }));
+        assert_eq!(
+            walk(&packet, &header),
+            Ok(Upper {
+                protocol: protocol::TCP,
+                offset: 40,
+                fragment: None,
+                fragment_named_at: 0
+            })
+        );
     }
 
     #[test]
@@ -288,38 +364,142 @@ mod tests {
         // Hop-by-hop with PadN, routing type 2 with nothing left, destination options with
         // Pad1s and an option of a kind that is skipped when unknown, then UDP.
         let mut rest = vec![protocol::ROUTING, 0, 1, 4, 0, 0, 0, 0];
-        rest.extend_from_slice(&[protocol::DESTINATION, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        rest.extend_from_slice(&[
+            protocol::DESTINATION,
+            2,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
         rest.extend_from_slice(&[protocol::UDP, 0, 0, 0, 0x1e, 2, 9, 9]);
         rest.extend_from_slice(&[0; 8]);
         let (packet, header) = packet(protocol::HOP_BY_HOP, &rest);
-        assert_eq!(walk(&packet, &header), Ok(Upper { protocol: protocol::UDP, offset: 80, fragment: None, fragment_named_at: 0 }));
+        assert_eq!(
+            walk(&packet, &header),
+            Ok(Upper {
+                protocol: protocol::UDP,
+                offset: 80,
+                fragment: None,
+                fragment_named_at: 0
+            })
+        );
     }
 
     #[test]
     fn unknown_options_are_treated_by_their_upper_bits() {
-        let with = |kind: u8| packet(protocol::DESTINATION, &[protocol::UDP, 0, kind, 4, 0, 0, 0, 0]);
+        let with = |kind: u8| {
+            packet(
+                protocol::DESTINATION,
+                &[protocol::UDP, 0, kind, 4, 0, 0, 0, 0],
+            )
+        };
         let (bytes, header) = with(0x3e);
         assert_eq!(walk(&bytes, &header).unwrap().protocol, protocol::UDP);
         let (bytes, header) = with(0x7e);
         assert_eq!(walk(&bytes, &header), Err(Refused::Dropped));
         let (bytes, header) = with(0xbe);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Problem { code: PROBLEM_OPTION, pointer: 42, even_multicast: true }));
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Problem {
+                code: PROBLEM_OPTION,
+                pointer: 42,
+                even_multicast: true
+            })
+        );
         let (bytes, header) = with(0xfe);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Problem { code: PROBLEM_OPTION, pointer: 42, even_multicast: false }));
-        let (bytes, header) = packet(protocol::DESTINATION, &[protocol::UDP, 0, 0x3e, 5, 0, 0, 0, 0]);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Dropped), "an option longer than its header");
-        let (bytes, header) = packet(protocol::DESTINATION, &[protocol::UDP, 0, 0, 0, 0, 0, 0, 0x3e]);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Dropped), "an option cut off by the end of its header");
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Problem {
+                code: PROBLEM_OPTION,
+                pointer: 42,
+                even_multicast: false
+            })
+        );
+        let (bytes, header) = packet(
+            protocol::DESTINATION,
+            &[protocol::UDP, 0, 0x3e, 5, 0, 0, 0, 0],
+        );
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Dropped),
+            "an option longer than its header"
+        );
+        let (bytes, header) = packet(
+            protocol::DESTINATION,
+            &[protocol::UDP, 0, 0, 0, 0, 0, 0, 0x3e],
+        );
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Dropped),
+            "an option cut off by the end of its header"
+        );
     }
 
     #[test]
     fn headers_out_of_place_and_routes_to_follow_are_refused() {
-        let (bytes, header) = packet(protocol::DESTINATION, &[protocol::HOP_BY_HOP, 0, 1, 4, 0, 0, 0, 0, protocol::UDP, 0, 1, 4, 0, 0, 0, 0]);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Problem { code: PROBLEM_NEXT_HEADER, pointer: 40, even_multicast: false }));
+        let (bytes, header) = packet(
+            protocol::DESTINATION,
+            &[
+                protocol::HOP_BY_HOP,
+                0,
+                1,
+                4,
+                0,
+                0,
+                0,
+                0,
+                protocol::UDP,
+                0,
+                1,
+                4,
+                0,
+                0,
+                0,
+                0,
+            ],
+        );
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Problem {
+                code: PROBLEM_NEXT_HEADER,
+                pointer: 40,
+                even_multicast: false
+            })
+        );
         let (bytes, header) = packet(protocol::ROUTING, &[protocol::UDP, 0, 0, 1, 0, 0, 0, 0]);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Problem { code: PROBLEM_FIELD, pointer: 42, even_multicast: false }));
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Problem {
+                code: PROBLEM_FIELD,
+                pointer: 42,
+                even_multicast: false
+            })
+        );
         let (bytes, header) = packet(protocol::ROUTING, &[protocol::UDP, 1, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Dropped), "a header longer than the packet");
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Dropped),
+            "a header longer than the packet"
+        );
         let (bytes, header) = packet(protocol::HOP_BY_HOP, &[protocol::UDP, 0, 1]);
         assert_eq!(walk(&bytes, &header), Err(Refused::Dropped));
     }
@@ -327,30 +507,63 @@ mod tests {
     #[test]
     fn fragments_end_at_their_fragment_header() {
         let mut later = [0u8; 8];
-        Fragment { next_header: protocol::UDP, offset: 1448, more: true, id: 0x0102_0304 }.emit(&mut later);
+        Fragment {
+            next_header: protocol::UDP,
+            offset: 1448,
+            more: true,
+            id: 0x0102_0304,
+        }
+        .emit(&mut later);
         assert_eq!(later, [protocol::UDP, 0, 0x05, 0xa9, 1, 2, 3, 4]);
         let mut rest = vec![protocol::FRAGMENT, 0, 1, 4, 0, 0, 0, 0];
         rest.extend_from_slice(&later);
         rest.extend_from_slice(&[7; 16]);
         let (bytes, header) = packet(protocol::HOP_BY_HOP, &rest);
         let upper = walk(&bytes, &header).unwrap();
-        assert_eq!((upper.protocol, upper.offset, upper.fragment_named_at), (protocol::UDP, 56, 40));
-        assert_eq!(upper.fragment, Some(Fragment { next_header: protocol::UDP, offset: 1448, more: true, id: 0x0102_0304 }));
+        assert_eq!(
+            (upper.protocol, upper.offset, upper.fragment_named_at),
+            (protocol::UDP, 56, 40)
+        );
+        assert_eq!(
+            upper.fragment,
+            Some(Fragment {
+                next_header: protocol::UDP,
+                offset: 1448,
+                more: true,
+                id: 0x0102_0304
+            })
+        );
     }
 
     #[test]
     fn a_first_fragment_must_hold_all_headers() {
         let mut first = [0u8; 8];
-        Fragment { next_header: protocol::DESTINATION, offset: 0, more: true, id: 9 }.emit(&mut first);
+        Fragment {
+            next_header: protocol::DESTINATION,
+            offset: 0,
+            more: true,
+            id: 9,
+        }
+        .emit(&mut first);
         let mut rest = first.to_vec();
         rest.extend_from_slice(&[protocol::TCP, 0, 1, 4, 0, 0, 0, 0]);
         rest.extend_from_slice(&[0; 20]);
         let (bytes, header) = packet(protocol::FRAGMENT, &rest);
         let upper = walk(&bytes, &header).unwrap();
-        assert_eq!((upper.protocol, upper.offset, upper.fragment_named_at), (protocol::DESTINATION, 48, 6));
+        assert_eq!(
+            (upper.protocol, upper.offset, upper.fragment_named_at),
+            (protocol::DESTINATION, 48, 6)
+        );
         assert!(upper.fragment.is_some());
         let (bytes, header) = packet(protocol::FRAGMENT, &rest[..12]);
-        assert_eq!(walk(&bytes, &header), Err(Refused::Problem { code: PROBLEM_FIRST_FRAGMENT, pointer: 0, even_multicast: false }));
+        assert_eq!(
+            walk(&bytes, &header),
+            Err(Refused::Problem {
+                code: PROBLEM_FIRST_FRAGMENT,
+                pointer: 0,
+                even_multicast: false
+            })
+        );
         let mut nested = first.to_vec();
         nested[0] = protocol::FRAGMENT;
         nested.extend_from_slice(&first);
@@ -361,11 +574,25 @@ mod tests {
     #[test]
     fn a_fragment_that_is_the_whole_packet_is_read_through() {
         let mut atomic = [0u8; 8];
-        Fragment { next_header: protocol::UDP, offset: 0, more: false, id: 9 }.emit(&mut atomic);
+        Fragment {
+            next_header: protocol::UDP,
+            offset: 0,
+            more: false,
+            id: 9,
+        }
+        .emit(&mut atomic);
         let mut rest = atomic.to_vec();
         rest.extend_from_slice(&[0; 8]);
         let (bytes, header) = packet(protocol::FRAGMENT, &rest);
-        assert_eq!(walk(&bytes, &header), Ok(Upper { protocol: protocol::UDP, offset: 48, fragment: None, fragment_named_at: 0 }));
+        assert_eq!(
+            walk(&bytes, &header),
+            Ok(Upper {
+                protocol: protocol::UDP,
+                offset: 48,
+                fragment: None,
+                fragment_named_at: 0
+            })
+        );
     }
 
     proptest! {

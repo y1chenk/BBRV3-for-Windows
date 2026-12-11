@@ -31,7 +31,16 @@ pub(crate) struct Rate {
 
 impl Rate {
     pub fn new(now: Instant) -> Rate {
-        Rate { delivered_packets: 0, lost_packets: 0, delivered: 0, delivered_at: now, first_sent: now, app_limited: 0, lost: 0, latest: None }
+        Rate {
+            delivered_packets: 0,
+            lost_packets: 0,
+            delivered: 0,
+            delivered_at: now,
+            first_sent: now,
+            app_limited: 0,
+            lost: 0,
+            latest: None,
+        }
     }
 
     /// What a stretch that is sent at `now` is measured against. `before` bytes were in
@@ -49,8 +58,10 @@ impl Rate {
             lost: self.lost,
             in_flight: after.min(u64::from(u32::MAX)) as u32,
             app_limited: self.app_limited != 0,
-            delivered_packets: self.delivered_packets, lost_packets: self.lost_packets,
-            wire: Default::default(), flight_packets: 0,
+            delivered_packets: self.delivered_packets,
+            lost_packets: self.lost_packets,
+            wire: Default::default(),
+            flight_packets: 0,
         }
     }
 
@@ -76,10 +87,14 @@ impl Rate {
     /// and what it made count as lost is too. Samples that span less than `min_rtt` tell of
     /// a burst of acknowledgments and give no rate.
     pub fn sample(&mut self, tally: &Tally, min_rtt: Option<Duration>, sample: &mut RateSample) {
-        let Some(((sent, ..), stamp, _)) = tally.newest else { return };
+        let Some(((sent, ..), stamp, _)) = tally.newest else {
+            return;
+        };
         // The next sample is measured from the sending of this stretch on.
         self.first_sent = sent;
-        let interval = sent.since(stamp.first_sent).max(self.delivered_at.since(stamp.delivered_at));
+        let interval = sent
+            .since(stamp.first_sent)
+            .max(self.delivered_at.since(stamp.delivered_at));
         let clamp = |value: u64| value.min(u64::from(u32::MAX)) as u32;
         sample.interval = interval;
         sample.span_delivered = self.delivered - stamp.delivered;
@@ -93,7 +108,8 @@ impl Rate {
         if interval.is_zero() || min_rtt.is_some_and(|min| interval < min) {
             return;
         }
-        let rate = (u128::from(sample.span_delivered) * 1_000_000_000 / interval.as_nanos()).min(u128::from(u64::MAX)) as u64;
+        let rate = (u128::from(sample.span_delivered) * 1_000_000_000 / interval.as_nanos())
+            .min(u128::from(u64::MAX)) as u64;
         sample.rate = Some(rate);
         self.latest = Some(rate);
     }
@@ -118,19 +134,34 @@ pub(crate) struct PipeAck {
 impl PipeAck {
     /// Notes that `acked` bytes were acknowledged at `now`, moving the first outstanding
     /// offset to `una` while `nxt` is the next one to send.
-    pub fn on_ack(&mut self, now: Instant, acked: u64, una: u64, nxt: u64, smoothed_rtt: Option<Duration>) {
+    pub fn on_ack(
+        &mut self,
+        now: Instant,
+        acked: u64,
+        una: u64,
+        nxt: u64,
+        smoothed_rtt: Option<Duration>,
+    ) {
         self.acked += acked;
         if una < self.round_end {
             return;
         }
         let sample = std::mem::take(&mut self.acked);
         self.round_end = nxt.max(una + 1);
-        while self.samples.back().is_some_and(|(_, other)| *other <= sample) {
+        while self
+            .samples
+            .back()
+            .is_some_and(|(_, other)| *other <= sample)
+        {
             self.samples.pop_back();
         }
         self.samples.push_back((now, sample));
         let period = smoothed_rtt.map_or(SAMPLING_PERIOD, |rtt| (rtt * 3).max(SAMPLING_PERIOD));
-        while self.samples.front().is_some_and(|(at, _)| now.since(*at) > period) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|(at, _)| now.since(*at) > period)
+        {
             self.samples.pop_front();
         }
     }
@@ -151,15 +182,22 @@ pub(crate) struct Pace {
 }
 
 impl Pace {
-    pub fn next_departure(&self) -> Instant { self.next }
+    pub fn next_departure(&self) -> Instant {
+        self.next
+    }
     pub fn one_segment(&mut self, now: Instant, mss: u32) -> Result<u64, Instant> {
-        if now < self.next { return Err(self.next); }
+        if now < self.next {
+            return Err(self.next);
+        }
         self.next = now;
         self.burst = 0;
         Ok(u64::from(mss))
     }
     pub fn new(now: Instant) -> Pace {
-        Pace { next: now, burst: 0 }
+        Pace {
+            next: now,
+            burst: 0,
+        }
     }
 
     /// How many bytes may go out at `now`, at `rate` bytes a second: what is left of a burst,
@@ -223,14 +261,32 @@ mod tests {
             rate.sample(&tally, Some(Duration::from_millis(50)), &mut latest);
             if index == 0 {
                 // The first one spans the time from the start of the flight.
-                assert_eq!((latest.interval, latest.span_delivered, latest.rate), (Duration::from_millis(50), 1000, Some(20_000)));
+                assert_eq!(
+                    (latest.interval, latest.span_delivered, latest.rate),
+                    (Duration::from_millis(50), 1000, Some(20_000))
+                );
             }
         }
         // The last packet was sent when nothing had been delivered, 59 ms before the tenth
         // packet was: ten packets in 59 ms.
-        assert_eq!((latest.interval, latest.span_delivered, latest.prior_delivered), (Duration::from_millis(59), 10_000, 0));
+        assert_eq!(
+            (
+                latest.interval,
+                latest.span_delivered,
+                latest.prior_delivered
+            ),
+            (Duration::from_millis(59), 10_000, 0)
+        );
         assert_eq!(latest.rate, Some(10_000 * 1000 / 59));
-        assert_eq!((latest.tx_in_flight, latest.app_limited, rate.delivered, rate.latest), (10_000, false, 10_000, latest.rate));
+        assert_eq!(
+            (
+                latest.tx_in_flight,
+                latest.app_limited,
+                rate.delivered,
+                rate.latest
+            ),
+            (10_000, false, 10_000, latest.rate)
+        );
         // A packet sent in steady state: a round trip after the tenth, measured against what
         // had been delivered then.
         let stamp = rate.stamp(ms(60), 0, 1000);
@@ -240,7 +296,15 @@ mod tests {
         let mut sample = RateSample::default();
         rate.count(ms(110), tally.delivered);
         rate.sample(&tally, Some(Duration::from_millis(50)), &mut sample);
-        assert_eq!((sample.interval, sample.span_delivered, sample.prior_delivered, sample.rate), (Duration::from_millis(50), 1000, 10_000, Some(20_000)));
+        assert_eq!(
+            (
+                sample.interval,
+                sample.span_delivered,
+                sample.prior_delivered,
+                sample.rate
+            ),
+            (Duration::from_millis(50), 1000, 10_000, Some(20_000))
+        );
     }
 
     #[test]
@@ -285,11 +349,19 @@ mod tests {
         assert_eq!(pipe.get(), 0);
         pipe.on_ack(ms(50), 4000, 4001, 12_001, rtt);
         pipe.on_ack(ms(100), 6000, 10_001, 14_001, rtt);
-        assert_eq!(pipe.get(), 10_000, "a round trip ends when what was sent at its start is acknowledged");
+        assert_eq!(
+            pipe.get(),
+            10_000,
+            "a round trip ends when what was sent at its start is acknowledged"
+        );
         pipe.on_ack(ms(200), 4000, 14_001, 15_001, rtt);
         assert_eq!(pipe.get(), 10_000);
         pipe.on_ack(ms(1150), 1000, 15_001, 15_001, rtt);
-        assert_eq!(pipe.get(), 4000, "after a second the largest count is forgotten");
+        assert_eq!(
+            pipe.get(),
+            4000,
+            "after a second the largest count is forgotten"
+        );
         pipe.on_ack(ms(2300), 500, 15_501, 15_501, rtt);
         assert_eq!(pipe.get(), 500);
     }
@@ -301,7 +373,11 @@ mod tests {
         let rate = 1_000_000;
         assert_eq!(pace.ready(ms(0), rate, 2000), Ok(2000));
         pace.sent(1000, rate);
-        assert_eq!(pace.ready(ms(0), rate, 2000), Ok(1000), "the burst is not used up");
+        assert_eq!(
+            pace.ready(ms(0), rate, 2000),
+            Ok(1000),
+            "the burst is not used up"
+        );
         pace.sent(1000, rate);
         assert_eq!(pace.ready(ms(0), rate, 2000), Err(ms(2)));
         assert_eq!(pace.ready(ms(1), rate, 2000), Err(ms(2)));

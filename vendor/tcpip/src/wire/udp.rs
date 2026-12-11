@@ -28,12 +28,21 @@ impl Header {
             return Err(Error::Malformed);
         }
         need(datagram, len)?;
-        Ok(Header { src_port: get16(datagram, 0), dst_port: get16(datagram, 2), len, checksum: get16(datagram, 6) })
+        Ok(Header {
+            src_port: get16(datagram, 0),
+            dst_port: get16(datagram, 2),
+            len,
+            checksum: get16(datagram, 6),
+        })
     }
 
     /// Writes the header into the first [`HEADER_LEN`] bytes of `out`.
     pub fn emit(&self, out: &mut [u8]) {
-        assert!((HEADER_LEN..=0xffff).contains(&self.len), "a datagram of {} bytes", self.len);
+        assert!(
+            (HEADER_LEN..=0xffff).contains(&self.len),
+            "a datagram of {} bytes",
+            self.len
+        );
         put16(out, 0, self.src_port);
         put16(out, 2, self.dst_port);
         put16(out, 4, self.len as u16);
@@ -49,9 +58,19 @@ mod tests {
 
     #[test]
     fn a_header_reads_field_by_field() {
-        let bytes = [0x00, 0x35, 0xd4, 0x31, 0x00, 0x0a, 0x12, 0x34, b'h', b'i', 0xee];
+        let bytes = [
+            0x00, 0x35, 0xd4, 0x31, 0x00, 0x0a, 0x12, 0x34, b'h', b'i', 0xee,
+        ];
         let header = Header::parse(&bytes).unwrap();
-        assert_eq!(header, Header { src_port: 53, dst_port: 54_321, len: 10, checksum: 0x1234 });
+        assert_eq!(
+            header,
+            Header {
+                src_port: 53,
+                dst_port: 54_321,
+                len: 10,
+                checksum: 0x1234
+            }
+        );
         let mut out = [0u8; HEADER_LEN];
         header.emit(&mut out);
         assert_eq!(out, bytes[..8]);

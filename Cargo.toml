@@ -1,3 +1,9 @@
+[workspace]
+members = [".", "crates/bbr3-ipc", "crates/bbr3-helper", "crates/bbr3-gui", "crates/bbr3-setup"]
+default-members = [".", "crates/bbr3-ipc", "crates/bbr3-helper", "crates/bbr3-gui", "crates/bbr3-setup"]
+exclude = ["vendor"]
+resolver = "3"
+
 [package]
 name = "bbr3-edge-relay"
 version = "0.1.1"
@@ -27,21 +33,28 @@ tcpip = { path = "vendor/tcpip", version = "=0.2.0", default-features = false }
 xtun-wire = "=0.2.0"
 tiny_http = "0.12"
 toml = "0.9"
+thiserror = "1"
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
+bbr3-ipc = { version = "0.1.1", path = "crates/bbr3-ipc" }
+
+[build-dependencies]
+cc = "1"
 
 [target.'cfg(windows)'.dependencies]
 ctrlc = "3"
 windivert = { path = "vendor/windivert", version = "=0.6.0", features = ["static"] }
 windows-service = "0.8"
 windows = { version = "0.48", features = [
-    "Win32_Foundation", "Win32_System_Com", "Win32_System_Ole",
+    "Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinHttp",
+    "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_Com", "Win32_System_Ole", "Win32_System_Pipes",
     "Win32_System_Rpc", "Win32_System_Wmi",
 ] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties",
     "Win32_Foundation", "Win32_Security", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
-    "Win32_Networking_WinSock", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory",
+    "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Kernel",
+    "Win32_System_LibraryLoader", "Win32_System_Memory",
     "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry",
     "Win32_System_SystemInformation", "Win32_System_Threading",
-    "Win32_Graphics_Gdi", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

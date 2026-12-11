@@ -105,5 +105,9 @@ pub(crate) fn get_v6(data: &[u8], at: usize) -> std::net::Ipv6Addr {
 /// `Err(Truncated)` unless `data` has at least `len` bytes.
 #[inline]
 pub(crate) fn need(data: &[u8], len: usize) -> Result<()> {
-    if data.len() < len { Err(Error::Truncated) } else { Ok(()) }
+    if data.len() < len {
+        Err(Error::Truncated)
+    } else {
+        Ok(())
+    }
 }

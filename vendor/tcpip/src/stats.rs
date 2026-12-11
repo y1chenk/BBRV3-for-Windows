@@ -264,12 +264,18 @@ impl Stats {
 
     /// How many packets were dropped for any reason.
     pub fn dropped_total(&self) -> u64 {
-        self.drops.iter().map(|count| count.load(Ordering::Relaxed)).sum()
+        self.drops
+            .iter()
+            .map(|count| count.load(Ordering::Relaxed))
+            .sum()
     }
 
     /// The reasons packets were dropped for, each with its count.
     pub fn drops(&self) -> impl Iterator<Item = (DropReason, u64)> + '_ {
-        DropReason::ALL.iter().map(|reason| (*reason, self.dropped(*reason))).filter(|(_, count)| *count > 0)
+        DropReason::ALL
+            .iter()
+            .map(|reason| (*reason, self.dropped(*reason)))
+            .filter(|(_, count)| *count > 0)
     }
 
     /// What all interfaces together have received and sent.
@@ -304,7 +310,10 @@ impl Stats {
 
     /// What UDP has counted.
     pub fn udp(&self) -> UdpCounts {
-        UdpCounts { received: self.udp.received.load(Ordering::Relaxed), sent: self.udp.sent.load(Ordering::Relaxed) }
+        UdpCounts {
+            received: self.udp.received.load(Ordering::Relaxed),
+            sent: self.udp.sent.load(Ordering::Relaxed),
+        }
     }
 
     /// What TCP has counted.

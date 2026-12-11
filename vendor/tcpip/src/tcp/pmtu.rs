@@ -29,7 +29,9 @@ pub(crate) const KEPT: Duration = Duration::from_secs(600);
 const REMEMBERED: usize = 16_384;
 /// The sizes that links are known to have (RFC 1191, section 7.1): a router that does not
 /// say what its link takes is taken to mean the next one below the packet it turned away.
-const PLATEAUS: [usize; 11] = [65_535, 32_000, 17_914, 8_166, 4_352, 2_002, 1_492, 1_006, 508, 296, 68];
+const PLATEAUS: [usize; 11] = [
+    65_535, 32_000, 17_914, 8_166, 4_352, 2_002, 1_492, 1_006, 508, 296, 68,
+];
 /// A search has found its size when what it knows to pass and what it knows to fail are
 /// this close.
 const CLOSE: usize = 8;
@@ -53,7 +55,11 @@ pub(crate) enum Signal {
 
 /// The next size that links are known to have below a packet of `packet` bytes.
 pub(crate) fn plateau(packet: usize) -> usize {
-    PLATEAUS.iter().copied().find(|size| *size < packet).unwrap_or(MIN_V4)
+    PLATEAUS
+        .iter()
+        .copied()
+        .find(|size| *size < packet)
+        .unwrap_or(MIN_V4)
 }
 
 /// The smallest path MTU of the family of `addr` that a router is believed to say.
@@ -70,7 +76,9 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub fn new(key: Key) -> Cache {
-        Cache { paths: HashMap::with_hasher(key) }
+        Cache {
+            paths: HashMap::with_hasher(key),
+        }
     }
 
     /// The path MTU to `dst` as far as it is known at `now`.
@@ -89,8 +97,13 @@ impl Cache {
             self.paths.retain(|_, (_, until)| *until > now);
             if self.paths.len() >= REMEMBERED {
                 // The entry that has the least time left gives its place.
-                let oldest = self.paths.iter().min_by_key(|(_, (_, until))| *until).map(|(dst, _)| *dst);
-                self.paths.remove(&oldest.expect("a full cache has an oldest entry"));
+                let oldest = self
+                    .paths
+                    .iter()
+                    .min_by_key(|(_, (_, until))| *until)
+                    .map(|(dst, _)| *dst);
+                self.paths
+                    .remove(&oldest.expect("a full cache has an oldest entry"));
             }
         }
         self.paths.insert(dst, (mtu, now + KEPT));
@@ -120,7 +133,10 @@ pub(crate) struct Paths {
 
 impl Paths {
     pub fn new(key: Key) -> Paths {
-        Paths { known: AtomicUsize::new(0), cache: Mutex::new(Cache::new(key)) }
+        Paths {
+            known: AtomicUsize::new(0),
+            cache: Mutex::new(Cache::new(key)),
+        }
     }
 
     fn with<T>(&self, change: impl FnOnce(&mut Cache) -> T) -> T {
@@ -175,7 +191,13 @@ impl Search {
     /// A search between a size that passes and the largest one worth trying, that starts at
     /// `next`.
     pub fn new(low: usize, high: usize, next: Instant) -> Search {
-        Search { low, high, top_tried: false, probe: None, next }
+        Search {
+            low,
+            high,
+            top_tried: false,
+            probe: None,
+            next,
+        }
     }
 
     /// The size of the next probe, if there is anything left to find. The first probe is
@@ -247,12 +269,21 @@ mod tests {
         // No more destinations than the cache holds: what has run out goes first, then
         // what is closest to it.
         for index in 0..REMEMBERED as u32 + 10 {
-            cache.set(IpAddr::from(index.to_be_bytes()), 1300, now + Duration::from_secs(u64::from(index / 1000)));
+            cache.set(
+                IpAddr::from(index.to_be_bytes()),
+                1300,
+                now + Duration::from_secs(u64::from(index / 1000)),
+            );
         }
         assert_eq!(cache.paths.len(), REMEMBERED);
-        let gone = (0..1000u32).filter(|index| cache.get(IpAddr::from(index.to_be_bytes()), now).is_none()).count();
+        let gone = (0..1000u32)
+            .filter(|index| cache.get(IpAddr::from(index.to_be_bytes()), now).is_none())
+            .count();
         assert_eq!(gone, 10, "ten of those that were noted first made room");
-        assert_eq!(cache.get(IpAddr::from((REMEMBERED as u32 + 9).to_be_bytes()), now), Some(1300));
+        assert_eq!(
+            cache.get(IpAddr::from((REMEMBERED as u32 + 9).to_be_bytes()), now),
+            Some(1300)
+        );
     }
 
     #[test]
@@ -276,7 +307,10 @@ mod tests {
         assert_eq!(probes, [1500, 1282, 1391, 1445, 1418, 1404, 1397]);
         // It knows that 1397 passes and 1403 at most may; it rests, and then tries the
         // whole way up again.
-        assert_eq!((search.low, search.high, search.next), (1397, 1500, start + KEPT));
+        assert_eq!(
+            (search.low, search.high, search.next),
+            (1397, 1500, start + KEPT)
+        );
         assert_eq!(search.size(), Some(1500));
         // A path that takes the largest size ends the search with one probe, however close
         // the sizes are.
@@ -284,6 +318,9 @@ mod tests {
         assert_eq!(search.size(), Some(1500));
         search.probe = Some((0, 0, 1500));
         assert_eq!(search.passed(start, 1500), 1500);
-        assert_eq!((search.low, search.size(), search.next), (1500, None, start + KEPT));
+        assert_eq!(
+            (search.low, search.size(), search.next),
+            (1500, None, start + KEPT)
+        );
     }
 }

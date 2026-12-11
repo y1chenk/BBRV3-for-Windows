@@ -1,6 +1,8 @@
 //! Queue-local packet ownership and adapter discovery. Discovery and socket
 //! creation are control-plane operations. A burst only transfers descriptors.
 mod checksum;
+pub mod l2;
+pub mod port_pool;
 pub mod segmentation;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -9,8 +11,13 @@ pub mod windivert_io;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod xdp_io;
+pub use port_pool::WirePortPool;
 #[cfg(windows)]
-pub use topology::{Cpu, Nic, NumaSource, PhysicalCore, Rss, Topology, core_inventory, discover};
+pub use topology::{
+    Cpu, DriverRssState, HardwareQueueBinding, Nic, NumaSource, PhysicalCore, ProcessorGroupInfo,
+    Rss, SoftwareFlowKey, SoftwareRssRouter, Topology, VerifiedToeplitzSteerer, core_inventory,
+    discover, processor_groups, toeplitz_hash, toeplitz_ipv4, toeplitz_tcp_ipv4, toeplitz_tcp_ipv6,
+};
 
 use std::{
     io,
@@ -48,7 +55,7 @@ pub enum Direction {
     Inbound,
     Outbound,
 }
-/// WinDivert can preserve additional driver metadata in the leased slot.
+/// `WinDivert` can preserve additional driver metadata in the leased slot.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PacketPath {
     pub link: LinkLayer,
@@ -65,6 +72,9 @@ pub struct FrameLayout {
     mtu: u32,
 }
 impl FrameLayout {
+    ///
+    /// # Errors
+    /// The MTU, headroom or coalesced length cannot fit a frame.
     pub fn for_mtu(mtu: u32, coalesced_l3: u32, headroom: u16) -> io::Result<Self> {
         if !(68..=65_536).contains(&mtu) || coalesced_l3 > 65_536 {
             return Err(invalid("unsupported L3 frame length"));
@@ -76,16 +86,20 @@ impl FrameLayout {
             mtu,
         })
     }
-    pub fn chunk(self) -> u32 {
+    #[must_use]
+    pub const fn chunk(self) -> u32 {
         self.chunk
     }
-    pub fn headroom(self) -> u16 {
+    #[must_use]
+    pub const fn headroom(self) -> u16 {
         self.headroom
     }
-    pub fn mtu(self) -> u32 {
+    #[must_use]
+    pub const fn mtu(self) -> u32 {
         self.mtu
     }
-    pub fn max_tx_frame(self) -> u32 {
+    #[must_use]
+    pub const fn max_tx_frame(self) -> u32 {
         self.mtu + ETHERNET_WITH_TWO_TAGS
     }
 }
@@ -110,73 +124,113 @@ pub struct PacketFrame {
     path: PacketPath,
 }
 impl PacketFrame {
-    pub fn len(self) -> usize {
+    #[must_use]
+    pub const fn len(self) -> usize {
         self.len as usize
     }
-    pub fn is_empty(self) -> bool {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
         self.len == 0
     }
-    pub fn offset(self) -> u16 {
+    #[must_use]
+    pub const fn offset(self) -> u16 {
         self.offset
     }
-    pub fn path(self) -> PacketPath {
+    #[must_use]
+    pub const fn path(self) -> PacketPath {
         self.path
     }
     /// Request the local direction when injecting at the Windows network layer.
-    pub fn set_direction(&mut self, direction: Direction) {
+    pub const fn set_direction(&mut self, direction: Direction) {
         self.path.direction = direction;
     }
     /// A TX length is checked against both chunk and interface limits at submission.
-    pub fn set_len(&mut self, bytes: u32) {
+    pub const fn set_len(&mut self, bytes: u32) {
         self.len = bytes;
     }
 }
 
 /// Prefix semantics: only the first returned number of leases changed owners.
+///
 /// A full ring returns zero. Leases outside the prefix belong to the caller.
 /// Payload access, allocation, and recycling never outlive the backend borrow.
 pub trait PacketIoBackend {
     fn mode(&self) -> BackendMode;
+    ///
+    /// # Errors
+    /// The RX ring or received descriptor is invalid.
     fn rx_burst(&mut self, out: &mut [PacketFrame]) -> io::Result<usize>;
+    ///
+    /// # Errors
+    /// A frame is stale, foreign or not receiver-owned.
     fn release_rx(&mut self, frames: &[PacketFrame]) -> io::Result<usize>;
+    ///
+    /// # Errors
+    /// The TX ring or allocation state is invalid.
     fn alloc_tx(&mut self, out: &mut [PacketFrame]) -> io::Result<usize>;
+    ///
+    /// # Errors
+    /// A frame is stale, foreign or not transmitter-owned.
     fn cancel_tx(&mut self, frames: &[PacketFrame]) -> io::Result<usize>;
     /// Submit wire-ready frames. The caller provides complete IP/TCP checksums
     /// and segments data to the interface MTU before transferring ownership.
+    ///
+    /// # Errors
+    /// A frame, descriptor or TX ring submission is invalid.
     fn tx_burst(&mut self, frames: &[PacketFrame]) -> io::Result<usize>;
+    ///
+    /// # Errors
+    /// The frame lease or payload bounds are invalid.
     fn payload(&self, frame: PacketFrame) -> io::Result<&[u8]>;
+    ///
+    /// # Errors
+    /// The frame lease or writable bounds are invalid.
     fn buffer_mut(&mut self, frame: PacketFrame) -> io::Result<&mut [u8]>;
 }
 
 /// RFC 1624 Eq. 3. Inputs and outputs are host integers decoded from network order.
+///
 /// Start with a complete checksum. An offload pseudo-header seed requires full
 /// software checksum completion before this operation can be used.
+#[must_use]
 pub fn replace_word(checksum: u16, old: u16, new: u16) -> u16 {
     if old == new {
         return checksum;
     }
     let sum = u32::from(!checksum) + u32::from(!old) + u32::from(new);
     let folded = (sum & 0xffff) + (sum >> 16);
-    !((folded & 0xffff) + (folded >> 16)) as u16
+    let [lo, hi, _, _] = ((folded & 0xffff) + (folded >> 16)).to_le_bytes();
+    !u16::from_le_bytes([lo, hi])
 }
+#[must_use]
 pub fn replace_u32(checksum: u16, old: u32, new: u32) -> u16 {
+    let [o0, o1, o2, o3] = old.to_be_bytes();
+    let [n0, n1, n2, n3] = new.to_be_bytes();
     replace_word(
-        replace_word(checksum, (old >> 16) as u16, (new >> 16) as u16),
-        old as u16,
-        new as u16,
+        replace_word(
+            checksum,
+            u16::from_be_bytes([o0, o1]),
+            u16::from_be_bytes([n0, n1]),
+        ),
+        u16::from_be_bytes([o2, o3]),
+        u16::from_be_bytes([n2, n3]),
     )
 }
 /// Equal-length field in an already checksummed header/pseudo-header. An odd
 /// byte starts in the low half of a word. Untouched neighboring bytes cancel.
+///
+/// # Errors
+/// The replacement slices differ in length.
 pub fn replace_bytes(mut sum: u16, offset: usize, old: &[u8], new: &[u8]) -> io::Result<u16> {
     if old.len() != new.len() {
         return Err(invalid("checksum replacement lengths differ"));
     }
-    let mut i = 0;
-    if offset & 1 != 0 && !old.is_empty() {
-        sum = replace_word(sum, old[0] as u16, new[0] as u16);
-        i = 1;
-    }
+    let mut i = if offset & 1 != 0 && !old.is_empty() {
+        sum = replace_word(sum, u16::from(old[0]), u16::from(new[0]));
+        1
+    } else {
+        0
+    };
     while i + 1 < old.len() {
         sum = replace_word(
             sum,
@@ -191,10 +245,12 @@ pub fn replace_bytes(mut sum: u16, offset: usize, old: &[u8], new: &[u8]) -> io:
     Ok(sum)
 }
 /// Apply to both the IPv4 header checksum and the TCP pseudo-header checksum.
+#[must_use]
 pub fn replace_ipv4(sum: u16, old: Ipv4Addr, new: Ipv4Addr) -> u16 {
     replace_u32(sum, u32::from(old), u32::from(new))
 }
 /// IPv6 address changes affect the TCP pseudo-header. IPv6 has no header checksum.
+#[must_use]
 pub fn replace_ipv6(mut sum: u16, old: Ipv6Addr, new: Ipv6Addr) -> u16 {
     for (a, b) in old.segments().into_iter().zip(new.segments()) {
         sum = replace_word(sum, a, b);
@@ -211,13 +267,14 @@ mod step1_tests {
             sum += u32::from(u16::from_be_bytes([w[0], w.get(1).copied().unwrap_or(0)]));
             sum = (sum & 65535) + (sum >> 16);
         }
-        !(sum as u16)
+        let [lo, hi, _, _] = sum.to_le_bytes();
+        !u16::from_le_bytes([lo, hi])
     }
     #[test]
     fn rfc1624_positive_zero_and_odd_replacements() {
         assert_eq!(replace_word(0xdd2f, 0x5555, 0x3285), 0);
         assert_eq!(replace_word(0xffff, 0, 0), 0xffff);
-        let bytes: [u8; 45] = std::array::from_fn(|n| (n * 37) as u8);
+        let bytes: [u8; 45] = std::array::from_fn(|n| n.wrapping_mul(37).to_le_bytes()[0]);
         for start in 0..bytes.len() {
             for end in start..=bytes.len() {
                 let mut changed = bytes;

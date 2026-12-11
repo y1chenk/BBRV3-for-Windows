@@ -26,7 +26,11 @@ pub struct Trie<T> {
 
 impl<T> Default for Trie<T> {
     fn default() -> Trie<T> {
-        Trie { nodes: Vec::new(), root: None, len: 0 }
+        Trie {
+            nodes: Vec::new(),
+            root: None,
+            len: 0,
+        }
     }
 }
 
@@ -52,7 +56,12 @@ impl<T> Trie<T> {
     }
 
     fn push(&mut self, bits: u128, len: u8, value: Option<T>) -> u32 {
-        self.nodes.push(Node { bits: bits & mask(len), len, value, children: [None, None] });
+        self.nodes.push(Node {
+            bits: bits & mask(len),
+            len,
+            value,
+            children: [None, None],
+        });
         (self.nodes.len() - 1) as u32
     }
 
@@ -69,7 +78,10 @@ impl<T> Trie<T> {
                 self.len += 1;
                 return None;
             };
-            let (node_bits, node_len) = (self.nodes[index as usize].bits, self.nodes[index as usize].len);
+            let (node_bits, node_len) = (
+                self.nodes[index as usize].bits,
+                self.nodes[index as usize].len,
+            );
             let shared = common(bits, node_bits, len.min(node_len));
             if shared == node_len && node_len == len {
                 let before = self.nodes[index as usize].value.replace(value);
@@ -167,7 +179,11 @@ impl Routes {
     /// Adds the route for a prefix, in place of the one the prefix had.
     pub fn insert(&mut self, prefix: Prefix, hop: Hop) {
         let (bits, len) = prefix.bits();
-        if prefix.is_ipv4() { self.v4.insert(bits, len, hop) } else { self.v6.insert(bits, len, hop) };
+        if prefix.is_ipv4() {
+            self.v4.insert(bits, len, hop)
+        } else {
+            self.v6.insert(bits, len, hop)
+        };
     }
 
     /// The route of the longest prefix that `dst` lies in.
@@ -204,7 +220,13 @@ mod tests {
     #[test]
     fn the_longest_prefix_wins() {
         let mut trie = Trie::default();
-        for (name, prefix) in [("default", "0.0.0.0/0"), ("ten", "10.0.0.0/8"), ("lan", "10.1.0.0/16"), ("host", "10.1.2.3/32"), ("other", "192.168.0.0/16")] {
+        for (name, prefix) in [
+            ("default", "0.0.0.0/0"),
+            ("ten", "10.0.0.0/8"),
+            ("lan", "10.1.0.0/16"),
+            ("host", "10.1.2.3/32"),
+            ("other", "192.168.0.0/16"),
+        ] {
             let (bits, len) = key(prefix);
             assert_eq!(trie.insert(bits, len, name), None);
         }
@@ -235,10 +257,28 @@ mod tests {
     #[test]
     fn routes_keep_the_families_apart() {
         let mut routes = Routes::default();
-        routes.insert("0.0.0.0/0".parse().unwrap(), Hop { interface: 1, gateway: Some("10.0.0.254".parse().unwrap()) });
-        routes.insert("fd00::/8".parse().unwrap(), Hop { interface: 2, gateway: None });
-        assert_eq!(routes.lookup("1.1.1.1".parse().unwrap()).unwrap().interface, 1);
-        assert_eq!(routes.lookup("fd12::1".parse().unwrap()).unwrap().interface, 2);
+        routes.insert(
+            "0.0.0.0/0".parse().unwrap(),
+            Hop {
+                interface: 1,
+                gateway: Some("10.0.0.254".parse().unwrap()),
+            },
+        );
+        routes.insert(
+            "fd00::/8".parse().unwrap(),
+            Hop {
+                interface: 2,
+                gateway: None,
+            },
+        );
+        assert_eq!(
+            routes.lookup("1.1.1.1".parse().unwrap()).unwrap().interface,
+            1
+        );
+        assert_eq!(
+            routes.lookup("fd12::1".parse().unwrap()).unwrap().interface,
+            2
+        );
         assert_eq!(routes.lookup("2001:db8::1".parse().unwrap()), None);
         assert_eq!(routes.len(), 2);
     }

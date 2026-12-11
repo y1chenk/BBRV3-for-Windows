@@ -8,7 +8,10 @@ use std::sync::atomic::Ordering;
 use smallvec::SmallVec;
 use xtun_wire::checksum::Sum;
 
-use super::conn::{DECISION, DEFAULT_MSS_V4, DEFAULT_MSS_V6, LINGER, Tcb, flow_label, initial_sequence, timestamp_offset};
+use super::conn::{
+    DECISION, DEFAULT_MSS_V4, DEFAULT_MSS_V6, LINGER, Tcb, flow_label, initial_sequence,
+    timestamp_offset,
+};
 use super::input::{self, Segment, negotiate};
 use super::listen::Listener;
 use super::pmtu::Signal;
@@ -90,7 +93,10 @@ fn part_of(segment: &Segment, offset: u64, flags: Flags) -> Segment {
 
 impl<'a> Batch<'a> {
     pub fn new() -> Batch<'a> {
-        Batch { entries: Vec::new(), lent: 0 }
+        Batch {
+            entries: Vec::new(),
+            lent: 0,
+        }
     }
 
     /// Takes the TCP segment of a packet for the stack.
@@ -110,14 +116,24 @@ impl<'a> Batch<'a> {
         if header.src_port == 0 || header.dst_port == 0 {
             return context.dropped(DropReason::TransportHeader);
         }
-        context.inner.stats.tcp.packets_received.fetch_add(1, Ordering::Relaxed);
+        context
+            .inner
+            .stats
+            .tcp
+            .packets_received
+            .fetch_add(1, Ordering::Relaxed);
         let data = &bytes[header.header_len..];
         let packets = match packet.gso {
-            Some(gso) if gso.segment_size > 0 => data.len().div_ceil(usize::from(gso.segment_size)).max(1) as u32,
+            Some(gso) if gso.segment_size > 0 => {
+                data.len().div_ceil(usize::from(gso.segment_size)).max(1) as u32
+            }
             _ => 1,
         };
         let segment = Segment {
-            tuple: Tuple { local: SocketAddr::new(packet.dst, header.dst_port), remote: SocketAddr::new(packet.src, header.src_port) },
+            tuple: Tuple {
+                local: SocketAddr::new(packet.dst, header.dst_port),
+                remote: SocketAddr::new(packet.src, header.src_port),
+            },
             seq: header.seq,
             ack: header.ack,
             flags: header.flags,
@@ -135,7 +151,10 @@ impl<'a> Batch<'a> {
         let pseudo = || packet.pseudo(bytes.len());
         // Memory that was handed over is kept as it is, unless a copy would keep much less.
         let handed = match &packet.origin {
-            Origin::Handed { bytes: owner, memory } if !data.is_empty() && !Pool::worth_copying(packet.data.len(), *memory) => {
+            Origin::Handed {
+                bytes: owner,
+                memory,
+            } if !data.is_empty() && !Pool::worth_copying(packet.data.len(), *memory) => {
                 if packet.unverified() && pseudo().bytes(bytes).fold() != 0xffff {
                     return context.dropped(DropReason::TransportChecksum);
                 }
@@ -146,26 +165,38 @@ impl<'a> Batch<'a> {
         let sum = match handed {
             Some(_) => None,
             None => {
-                let sum = packet.unverified().then(|| pseudo().bytes(&bytes[..header.header_len]));
+                let sum = packet
+                    .unverified()
+                    .then(|| pseudo().bytes(&bytes[..header.header_len]));
                 if data.is_empty() && sum.is_some_and(|sum| sum.fold() != 0xffff) {
                     return context.dropped(DropReason::TransportChecksum);
                 }
                 sum.filter(|_| !data.is_empty())
             }
         };
-        let only_data = header.flags.without(Flags::PSH) == Flags::ACK && !data.is_empty() && packet.gso.is_none();
+        let only_data = header.flags.without(Flags::PSH) == Flags::ACK
+            && !data.is_empty()
+            && packet.gso.is_none();
         // The segment this one continues, if it does: the last one of its connection.
-        let before = self.entries.iter().enumerate().rev().take(JOIN_REACH).find(|(_, entry)| entry.segment.tuple == segment.tuple).filter(|(_, entry)| {
-            let earlier = &entry.segment;
-            only_data
-                && entry.open
-                && entry.handed == handed.is_some()
-                && earlier.seq.wrapping_add(earlier.len as u32) == segment.seq
-                && earlier.ack == segment.ack
-                && entry.options == options
-                && earlier.len + segment.len <= JOINED_LIMIT
-                && (earlier.tos, earlier.interface, earlier.port) == (segment.tos, segment.interface, segment.port)
-        });
+        let before = self
+            .entries
+            .iter()
+            .enumerate()
+            .rev()
+            .take(JOIN_REACH)
+            .find(|(_, entry)| entry.segment.tuple == segment.tuple)
+            .filter(|(_, entry)| {
+                let earlier = &entry.segment;
+                only_data
+                    && entry.open
+                    && entry.handed == handed.is_some()
+                    && earlier.seq.wrapping_add(earlier.len as u32) == segment.seq
+                    && earlier.ack == segment.ack
+                    && entry.options == options
+                    && earlier.len + segment.len <= JOINED_LIMIT
+                    && (earlier.tos, earlier.interface, earlier.port)
+                        == (segment.tos, segment.interface, segment.port)
+            });
         let index = match before.map(|(index, _)| index) {
             Some(index) => {
                 let joined = &mut self.entries[index].segment;
@@ -180,7 +211,13 @@ impl<'a> Batch<'a> {
                 index
             }
             None => {
-                self.entries.push(Entry { segment, options, pieces: SmallVec::new(), open: only_data, handed: handed.is_some() });
+                self.entries.push(Entry {
+                    segment,
+                    options,
+                    pieces: SmallVec::new(),
+                    open: only_data,
+                    handed: handed.is_some(),
+                });
                 self.entries.len() - 1
             }
         };
@@ -192,7 +229,13 @@ impl<'a> Batch<'a> {
             None if data.is_empty() => {}
             None => {
                 self.lent += data.len();
-                entry.pieces.push(Piece { lent: data, sum, packets, window: header.window, flags: header.flags });
+                entry.pieces.push(Piece {
+                    lent: data,
+                    sum,
+                    packets,
+                    window: header.window,
+                    flags: header.flags,
+                });
             }
         }
     }
@@ -225,7 +268,10 @@ impl<'a> Batch<'a> {
             for piece in entry.pieces {
                 let (place, sum) = packed.next().expect("every piece was copied");
                 let len = piece.lent.len() as u64;
-                if piece.sum.is_some_and(|header| header.combine(sum).fold() != 0xffff) {
+                if piece
+                    .sum
+                    .is_some_and(|header| header.combine(sum).fold() != 0xffff)
+                {
                     context.dropped(DropReason::TransportChecksum);
                     if segment.len > 0 {
                         segments.push(segment);
@@ -244,7 +290,12 @@ impl<'a> Batch<'a> {
                 segments.push(segment);
             }
         }
-        context.inner.stats.tcp.segments_received.fetch_add(segments.len() as u64, Ordering::Relaxed);
+        context
+            .inner
+            .stats
+            .tcp
+            .segments_received
+            .fetch_add(segments.len() as u64, Ordering::Relaxed);
         dispatch(context, segments);
     }
 }
@@ -252,7 +303,10 @@ impl<'a> Batch<'a> {
 /// Hands segments to their connections: every shard is locked once, takes all its segments in
 /// the order they came, and then lets every connection they touched send once.
 fn dispatch(context: &mut Context<'_>, segments: Vec<Segment>) {
-    let mut placed: Vec<(usize, Segment)> = segments.into_iter().map(|segment| (context.inner.shard_of(&segment.tuple), segment)).collect();
+    let mut placed: Vec<(usize, Segment)> = segments
+        .into_iter()
+        .map(|segment| (context.inner.shard_of(&segment.tuple), segment))
+        .collect();
     // Segments of one shard stay in the order they came in.
     placed.sort_by_key(|(shard, _)| *shard);
     let mut placed = placed.into_iter().peekable();
@@ -273,9 +327,17 @@ fn dispatch(context: &mut Context<'_>, segments: Vec<Segment>) {
 
 /// Hands one segment to the connection it belongs to, or to whatever takes segments that
 /// belong to none.
-fn deliver(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Segment, touched: &mut SmallVec<[ConnId; 8]>) {
+fn deliver(
+    context: &mut Context<'_>,
+    shard: &mut Shard,
+    index: usize,
+    segment: Segment,
+    touched: &mut SmallVec<[ConnId; 8]>,
+) {
     if let Some(id) = shard.table.get(&segment.tuple).copied() {
-        let Some(mut conn) = shard.take(id) else { return };
+        let Some(mut conn) = shard.take(id) else {
+            return;
+        };
         input::segment(context, &mut conn, segment);
         shard.put(conn);
         if !touched.contains(&id) {
@@ -295,7 +357,10 @@ fn deliver(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: 
 /// TIME-WAIT state). Returns whether the segment is a SYN that opens a new connection in
 /// place of the old one (RFC 6191).
 fn lingering(context: &mut Context<'_>, shard: &mut Shard, segment: &Segment) -> bool {
-    let record = shard.timewait.get_mut(&segment.tuple).expect("the caller has found the record");
+    let record = shard
+        .timewait
+        .get_mut(&segment.tuple)
+        .expect("the caller has found the record");
     let flags = segment.flags;
     if flags.contains(Flags::RST) {
         // A reset does not end the lingering (RFC 1337).
@@ -304,7 +369,10 @@ fn lingering(context: &mut Context<'_>, shard: &mut Shard, segment: &Segment) ->
     // A SYN that a listener takes opens a new connection in place of the old one. Without
     // a listener there is nothing for it to open, and the record stays: otherwise a SYN
     // that guesses no more than half the sequence space would end it.
-    if flags.contains(Flags::SYN) && !flags.contains(Flags::ACK) && context.inner.listeners.find(segment.tuple.local).is_some() {
+    if flags.contains(Flags::SYN)
+        && !flags.contains(Flags::ACK)
+        && context.inner.listeners.find(segment.tuple.local).is_some()
+    {
         let newer_timestamp = match (record.timestamps, segment.options.timestamp) {
             (Some((_, recent)), Some((value, _))) => before(recent, value),
             _ => false,
@@ -315,7 +383,8 @@ fn lingering(context: &mut Context<'_>, shard: &mut Shard, segment: &Segment) ->
         }
     }
     // The latest timestamp of the peer is the one to echo.
-    if let (Some((_, recent)), Some((value, _))) = (&mut record.timestamps, segment.options.timestamp)
+    if let (Some((_, recent)), Some((value, _))) =
+        (&mut record.timestamps, segment.options.timestamp)
         && !before(value, *recent)
     {
         *recent = value;
@@ -328,15 +397,33 @@ fn lingering(context: &mut Context<'_>, shard: &mut Shard, segment: &Segment) ->
         }
         let (seq, ack, marks) = (record.snd_nxt, record.rcv_nxt, record.marks);
         let clock = context.now.as_millis() as u32;
-        let options = Options { timestamp: record.timestamps.map(|(offset, recent)| (clock.wrapping_add(offset), recent)), ..Options::default() };
-        output::bare_with(context, &segment.tuple, seq, ack, Flags::ACK, marks, options);
+        let options = Options {
+            timestamp: record
+                .timestamps
+                .map(|(offset, recent)| (clock.wrapping_add(offset), recent)),
+            ..Options::default()
+        };
+        output::bare_with(
+            context,
+            &segment.tuple,
+            seq,
+            ack,
+            Flags::ACK,
+            marks,
+            options,
+        );
     }
     false
 }
 
 /// A segment that belongs to no connection: a SYN for a listener opens one, anything else is
 /// answered with a reset (RFC 9293, section 3.10.7.1 and 3.10.7.2).
-fn open(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Segment) -> Option<ConnId> {
+fn open(
+    context: &mut Context<'_>,
+    shard: &mut Shard,
+    index: usize,
+    segment: Segment,
+) -> Option<ConnId> {
     let flags = segment.flags;
     if flags.contains(Flags::RST) {
         context.dropped(DropReason::NoConnection);
@@ -345,13 +432,31 @@ fn open(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Seg
     // A SYN opens a connection; an acknowledgment may be the answer to a cookie.
     let opens = flags.contains(Flags::SYN) && !flags.contains(Flags::ACK);
     let answers = flags.contains(Flags::ACK) && !flags.contains(Flags::SYN);
-    let listener = if opens || answers { context.inner.listeners.find(segment.tuple.local) } else { None };
-    let known = listener.filter(|listener| opens || (listener.options.handshake == Handshake::Immediate && listener.takes_cookies(context.now)));
+    let listener = if opens || answers {
+        context.inner.listeners.find(segment.tuple.local)
+    } else {
+        None
+    };
+    let known = listener.filter(|listener| {
+        opens
+            || (listener.options.handshake == Handshake::Immediate
+                && listener.takes_cookies(context.now))
+    });
     // An acknowledgment that answers a cookie echoes the timestamp the cookie went out with.
-    let clock = (context.now.as_millis() as u32).wrapping_add(timestamp_offset(&context.inner.keys, &segment.tuple));
-    let echoed = segment.options.timestamp.is_none_or(|(_, echo)| cookie::echoed(clock, echo));
+    let clock = (context.now.as_millis() as u32)
+        .wrapping_add(timestamp_offset(&context.inner.keys, &segment.tuple));
+    let echoed = segment
+        .options
+        .timestamp
+        .is_none_or(|(_, echo)| cookie::echoed(clock, echo));
     let size = known.as_ref().filter(|_| answers && echoed).and_then(|_| {
-        cookie::check(&context.inner.keys, &segment.tuple, segment.seq.wrapping_sub(1), segment.ack.wrapping_sub(1), context.now)
+        cookie::check(
+            &context.inner.keys,
+            &segment.tuple,
+            segment.seq.wrapping_sub(1),
+            segment.ack.wrapping_sub(1),
+            context.now,
+        )
     });
     let Some(listener) = known.filter(|_| opens || size.is_some()) else {
         context.dropped(DropReason::NoConnection);
@@ -363,7 +468,12 @@ fn open(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Seg
         return None;
     }
     let config = context.config.clone();
-    let Ok(path) = ip::route(&config, segment.tuple.remote.ip(), Some(segment.tuple.local.ip()), None) else {
+    let Ok(path) = ip::route(
+        &config,
+        segment.tuple.remote.ip(),
+        Some(segment.tuple.local.ip()),
+        None,
+    ) else {
         context.dropped(DropReason::NoRoute);
         return None;
     };
@@ -381,15 +491,31 @@ fn open(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Seg
         return None;
     }
     context.inner.connections.fetch_add(1, Ordering::Relaxed);
-    context.inner.stats.tcp.connections_accepted.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .tcp
+        .connections_accepted
+        .fetch_add(1, Ordering::Relaxed);
     let keys = &context.inner.keys;
     let tuple = segment.tuple;
     let iss = initial_sequence(keys, &tuple, context.now);
     // A listener that answers at once does; one that asks the application first hands the
     // connection over as it is, and nothing is sent until the application has decided.
     let asks = listener.options.handshake == Handshake::OnAccept;
-    let state = if asks { State::Pending } else { State::SynReceived };
-    let mut conn = Box::new(Tcb::new(tuple, state, listener.options.connection.clone(), iss, path.mtu(), context.now));
+    let state = if asks {
+        State::Pending
+    } else {
+        State::SynReceived
+    };
+    let mut conn = Box::new(Tcb::new(
+        tuple,
+        state,
+        listener.options.connection.clone(),
+        iss,
+        path.mtu(),
+        context.now,
+    ));
     conn.ts_offset = timestamp_offset(keys, &tuple);
     conn.flow_label = flow_label(keys, &tuple);
     conn.port = segment.port;
@@ -446,7 +572,14 @@ fn open(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Seg
 /// Returns whether a connection took it.
 pub(crate) fn error(context: &mut Context<'_>, tuple: Tuple, seq: u32, signal: Signal) -> bool {
     let mut shard = context.shard(context.inner.shard_of(&tuple));
-    let Some(mut conn) = shard.table.get(&tuple).copied().and_then(|id| shard.take(id)) else { return false };
+    let Some(mut conn) = shard
+        .table
+        .get(&tuple)
+        .copied()
+        .and_then(|id| shard.take(id))
+    else {
+        return false;
+    };
     let at = widen(seq, conn.seq(conn.snd.una), conn.snd.una);
     let outstanding = at >= conn.snd.una as i64 && at < conn.snd.nxt as i64;
     if !outstanding {
@@ -470,11 +603,26 @@ fn offer_cookie(context: &mut Context<'_>, listener: &Listener, segment: &Segmen
     let now = context.now;
     let keys = &context.inner.keys;
     let tuple = segment.tuple;
-    let default = if tuple.remote.is_ipv4() { DEFAULT_MSS_V4 } else { DEFAULT_MSS_V6 };
-    let named = segment.options.mss.map_or(default, u32::from).min(u32::from(u16::MAX)) as u16;
+    let default = if tuple.remote.is_ipv4() {
+        DEFAULT_MSS_V4
+    } else {
+        DEFAULT_MSS_V6
+    };
+    let named = segment
+        .options
+        .mss
+        .map_or(default, u32::from)
+        .min(u32::from(u16::MAX)) as u16;
     let iss = cookie::make(keys, &tuple, segment.seq, named, now);
     // A connection as the SYN would have opened it, only to send its answer.
-    let mut conn = Tcb::new(tuple, State::SynReceived, listener.options.connection.clone(), iss, path.mtu(), now);
+    let mut conn = Tcb::new(
+        tuple,
+        State::SynReceived,
+        listener.options.connection.clone(),
+        iss,
+        path.mtu(),
+        now,
+    );
     conn.flow_label = flow_label(keys, &tuple);
     conn.port = segment.port;
     conn.path = Some((path, context.config.version));
@@ -486,7 +634,11 @@ fn offer_cookie(context: &mut Context<'_>, listener: &Listener, segment: &Segmen
     conn.ecn = asks_for_ecn(segment.flags) && conn.takes_ecn() && conn.ts.is_some();
     if conn.ts.is_some() {
         // The timestamp of the answer carries what the SYN offered besides.
-        let offer = cookie::Offer { window_scale: segment.options.window_scale, sack: segment.options.sack_permitted, ecn: conn.ecn };
+        let offer = cookie::Offer {
+            window_scale: segment.options.window_scale,
+            sack: segment.options.sack_permitted,
+            ecn: conn.ecn,
+        };
         let clock = now.as_millis() as u32;
         let stamped = cookie::stamp(clock.wrapping_add(timestamp_offset(keys, &tuple)), offer);
         conn.ts_offset = stamped.wrapping_sub(clock);
@@ -498,12 +650,25 @@ fn offer_cookie(context: &mut Context<'_>, listener: &Listener, segment: &Segmen
     }
     output::run(context, &mut conn);
     listener.cookie_given(now);
-    context.inner.stats.tcp.cookies_sent.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .tcp
+        .cookies_sent
+        .fetch_add(1, Ordering::Relaxed);
 }
 
 /// Opens the connection that an acknowledgment with a valid cookie stands for: the handshake
 /// that the listener did not remember is done.
-fn from_cookie(context: &mut Context<'_>, shard: &mut Shard, index: usize, segment: Segment, listener: Arc<Listener>, path: ip::Path, size: u16) -> Option<ConnId> {
+fn from_cookie(
+    context: &mut Context<'_>,
+    shard: &mut Shard,
+    index: usize,
+    segment: Segment,
+    listener: Arc<Listener>,
+    path: ip::Path,
+    size: u16,
+) -> Option<ConnId> {
     if !listener.admit_ready() {
         // No room among those that wait for the application either. The peer sends again.
         context.dropped(DropReason::Backlog);
@@ -513,7 +678,10 @@ fn from_cookie(context: &mut Context<'_>, shard: &mut Shard, index: usize, segme
     let keys = &context.inner.keys;
     let tuple = segment.tuple;
     // The SYN as the cookie and the timestamp remember it.
-    let offer = segment.options.timestamp.map(|(_, echo)| cookie::offer(echo));
+    let offer = segment
+        .options
+        .timestamp
+        .map(|(_, echo)| cookie::offer(echo));
     let syn = Options {
         mss: Some(size),
         window_scale: offer.and_then(|offer| offer.window_scale),
@@ -522,7 +690,14 @@ fn from_cookie(context: &mut Context<'_>, shard: &mut Shard, index: usize, segme
         ..Options::default()
     };
     let iss = segment.ack.wrapping_sub(1);
-    let mut conn = Box::new(Tcb::new(tuple, State::SynReceived, listener.options.connection.clone(), iss, path.mtu(), now));
+    let mut conn = Box::new(Tcb::new(
+        tuple,
+        State::SynReceived,
+        listener.options.connection.clone(),
+        iss,
+        path.mtu(),
+        now,
+    ));
     conn.ts_offset = timestamp_offset(keys, &tuple);
     conn.flow_label = flow_label(keys, &tuple);
     conn.port = segment.port;
@@ -541,8 +716,18 @@ fn from_cookie(context: &mut Context<'_>, shard: &mut Shard, index: usize, segme
     // That answer acknowledged the SYN.
     conn.ack.sent = 1;
     context.inner.connections.fetch_add(1, Ordering::Relaxed);
-    context.inner.stats.tcp.connections_accepted.fetch_add(1, Ordering::Relaxed);
-    context.inner.stats.tcp.cookies_accepted.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .tcp
+        .connections_accepted
+        .fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .tcp
+        .cookies_accepted
+        .fetch_add(1, Ordering::Relaxed);
     let id = shard.insert(index as u32, conn);
     let mut conn = shard.take(id)?;
     input::segment(context, &mut conn, segment);
@@ -553,7 +738,10 @@ fn from_cookie(context: &mut Context<'_>, shard: &mut Shard, index: usize, segme
 /// Does what has come due in every shard by the moment of this call.
 pub(crate) fn expire(context: &mut Context<'_>) {
     for index in 0..context.inner.shards.len() {
-        if context.inner.shards[index].next_timer().is_none_or(|at| at > context.now) {
+        if context.inner.shards[index]
+            .next_timer()
+            .is_none_or(|at| at > context.now)
+        {
             continue;
         }
         let mut shard = context.shard(index);
@@ -561,7 +749,9 @@ pub(crate) fn expire(context: &mut Context<'_>) {
         for timer in shard.expire(now) {
             match timer {
                 Timer::Conn(id, at) => {
-                    let Some(mut conn) = shard.take(id) else { continue };
+                    let Some(mut conn) = shard.take(id) else {
+                        continue;
+                    };
                     let Some(place) = conn.wheel.iter().position(|waiting| *waiting == at) else {
                         shard.put(conn);
                         continue;

@@ -157,11 +157,23 @@ pub enum CongestionEvent {
 /// controller that reduces its window by a factor.
 pub trait Congestion: Send {
     /// Packet metadata for a newly detected loss, before the recovery decision.
-    fn packet_loss(&mut self, _now: Instant, _sample: PacketFeedback, _count: u32, _app_limited: bool, _sender: &Sender) {}
+    fn packet_loss(
+        &mut self,
+        _now: Instant,
+        _sample: PacketFeedback,
+        _count: u32,
+        _app_limited: bool,
+        _sender: &Sender,
+    ) {
+    }
     /// Whether this sender deliberately constrained data during ProbeRTT.
-    fn forced_app_limited(&self) -> bool { false }
+    fn forced_app_limited(&self) -> bool {
+        false
+    }
     /// Schedule individual segments on a device without transmit offload.
-    fn per_segment_pacing(&self) -> bool { false }
+    fn per_segment_pacing(&self) -> bool {
+        false
+    }
     /// Data is being sent: `bytes` bytes, new or again.
     fn on_sent(&mut self, now: Instant, bytes: u32, sender: &Sender);
     /// An acknowledgment arrived.
@@ -206,7 +218,8 @@ pub trait Congestion: Send {
 /// The window a connection starts with: ten packets, at most 14,600 bytes and at least two
 /// packets (RFC 6928).
 pub fn initial_window(mss: u32) -> u32 {
-    mss.saturating_mul(10).min(mss.saturating_mul(2).max(14_600))
+    mss.saturating_mul(10)
+        .min(mss.saturating_mul(2).max(14_600))
 }
 
 /// How long a window that the connection does not use is kept as it is (RFC 7661, section
@@ -284,10 +297,26 @@ mod tests {
     #[test]
     fn a_window_that_is_not_used_shrinks_every_five_minutes() {
         let minutes = |count: u64| Duration::from_secs(count * 60);
-        assert_eq!(after_idle(80_000, 20_000, minutes(4), 1000), (80_000, 20_000));
-        assert_eq!(after_idle(80_000, 20_000, minutes(5), 1000), (40_000, 60_000));
-        assert_eq!(after_idle(80_000, 20_000, minutes(11), 1000), (20_000, 60_000));
-        assert_eq!(after_idle(80_000, u32::MAX, minutes(60), 1000), (10_000, u32::MAX));
-        assert_eq!(after_idle(6000, 3000, minutes(60), 1000), (6000, 3000), "a window below the initial one stays");
+        assert_eq!(
+            after_idle(80_000, 20_000, minutes(4), 1000),
+            (80_000, 20_000)
+        );
+        assert_eq!(
+            after_idle(80_000, 20_000, minutes(5), 1000),
+            (40_000, 60_000)
+        );
+        assert_eq!(
+            after_idle(80_000, 20_000, minutes(11), 1000),
+            (20_000, 60_000)
+        );
+        assert_eq!(
+            after_idle(80_000, u32::MAX, minutes(60), 1000),
+            (10_000, u32::MAX)
+        );
+        assert_eq!(
+            after_idle(6000, 3000, minutes(60), 1000),
+            (6000, 3000),
+            "a window below the initial one stays"
+        );
     }
 }

@@ -1,5 +1,6 @@
-/// Timestamps from WinDivert and QueryPerformanceCounter share a clock.
+/// Timestamps from `WinDivert` and `QueryPerformanceCounter` share a clock.
 /// Compare in ticks before converting to display units at the 50 ms boundary.
+#[must_use]
 pub fn handshake_rtt(
     sent: i64,
     received: i64,
@@ -11,7 +12,7 @@ pub fn handshake_rtt(
     let admit = ticks * 1000 > frequency * u128::from(threshold_ms);
     Some((
         admit,
-        (ticks * 1_000_000 / frequency).min(u128::from(u64::MAX)) as u64,
+        u64::try_from(ticks * 1_000_000 / frequency).unwrap_or(u64::MAX),
     ))
 }
 
@@ -21,11 +22,11 @@ mod tests {
     #[test]
     fn equality_bypasses_and_one_tick_above_qualifies() {
         assert_eq!(
-            handshake_rtt(10, 500010, 10_000_000, 50),
+            handshake_rtt(10, 500_010, 10_000_000, 50),
             Some((false, 50000))
         );
         assert_eq!(
-            handshake_rtt(10, 500011, 10_000_000, 50),
+            handshake_rtt(10, 500_011, 10_000_000, 50),
             Some((true, 50000))
         );
         assert_eq!(handshake_rtt(10, 9, 10_000_000, 50), None);

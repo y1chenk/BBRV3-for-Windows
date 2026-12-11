@@ -58,7 +58,11 @@ impl Address {
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let a = self.0;
-        write!(f, "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", a[0], a[1], a[2], a[3], a[4], a[5])
+        write!(
+            f,
+            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            a[0], a[1], a[2], a[3], a[4], a[5]
+        )
     }
 }
 
@@ -88,7 +92,10 @@ impl FromStr for Address {
         let mut parts = text.split(':');
         for byte in &mut address {
             let part = parts.next().ok_or(InvalidAddress)?;
-            if part.is_empty() || part.len() > 2 || !part.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            if part.is_empty()
+                || part.len() > 2
+                || !part.bytes().all(|digit| digit.is_ascii_hexdigit())
+            {
                 return Err(InvalidAddress);
             }
             *byte = u8::from_str_radix(part, 16).map_err(|_| InvalidAddress)?;
@@ -118,7 +125,11 @@ impl Header {
         let (mut dst, mut src) = ([0u8; 6], [0u8; 6]);
         dst.copy_from_slice(&frame[..6]);
         src.copy_from_slice(&frame[6..12]);
-        Ok(Header { dst: Address(dst), src: Address(src), ethertype: get16(frame, 12) })
+        Ok(Header {
+            dst: Address(dst),
+            src: Address(src),
+            ethertype: get16(frame, 12),
+        })
     }
 
     /// Writes the header into the first [`HEADER_LEN`] bytes of `out`.
@@ -141,19 +152,40 @@ mod tests {
         let address: Address = "02:00:5E:10:0:ff".parse().unwrap();
         assert_eq!(address, Address([0x02, 0x00, 0x5e, 0x10, 0x00, 0xff]));
         assert_eq!(address.to_string(), "02:00:5e:10:00:ff");
-        for wrong in ["", "02:00:5e:10:00", "02:00:5e:10:00:ff:01", "02:00:5e:10:00:fg", "02:00:5e:10:00:fff", "02:00:5e:10::ff", "+2:00:5e:10:00:ff"] {
+        for wrong in [
+            "",
+            "02:00:5e:10:00",
+            "02:00:5e:10:00:ff:01",
+            "02:00:5e:10:00:fg",
+            "02:00:5e:10:00:fff",
+            "02:00:5e:10::ff",
+            "+2:00:5e:10:00:ff",
+        ] {
             assert_eq!(wrong.parse::<Address>(), Err(InvalidAddress), "{wrong}");
         }
         assert!(address.is_unicast() && !address.is_multicast() && !address.is_broadcast());
-        assert!(Address::BROADCAST.is_broadcast() && Address::BROADCAST.is_multicast() && !Address::BROADCAST.is_unicast());
+        assert!(
+            Address::BROADCAST.is_broadcast()
+                && Address::BROADCAST.is_multicast()
+                && !Address::BROADCAST.is_unicast()
+        );
         assert!(!Address::default().is_unicast());
     }
 
     #[test]
     fn groups_have_their_addresses() {
-        assert_eq!(Address::of_ipv4_group(Ipv4Addr::new(224, 0, 0, 251)).to_string(), "01:00:5e:00:00:fb");
-        assert_eq!(Address::of_ipv4_group(Ipv4Addr::new(239, 255, 1, 2)).to_string(), "01:00:5e:7f:01:02");
-        assert_eq!(Address::of_ipv6_group("ff02::1:ff12:3456".parse().unwrap()).to_string(), "33:33:ff:12:34:56");
+        assert_eq!(
+            Address::of_ipv4_group(Ipv4Addr::new(224, 0, 0, 251)).to_string(),
+            "01:00:5e:00:00:fb"
+        );
+        assert_eq!(
+            Address::of_ipv4_group(Ipv4Addr::new(239, 255, 1, 2)).to_string(),
+            "01:00:5e:7f:01:02"
+        );
+        assert_eq!(
+            Address::of_ipv6_group("ff02::1:ff12:3456".parse().unwrap()).to_string(),
+            "33:33:ff:12:34:56"
+        );
     }
 
     #[test]

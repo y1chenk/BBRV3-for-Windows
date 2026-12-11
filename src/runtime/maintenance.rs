@@ -1,12 +1,12 @@
-use super::*;
+use super::{CompiledRuleSet, Instant, WorkerShard, io};
 
 impl WorkerShard {
     pub(super) fn maintenance_deadline(
         &self,
-        wanted: &BTreeSet<IpAddr>,
+        wanted: &CompiledRuleSet,
         next: Instant,
     ) -> Option<Instant> {
-        (!wanted.is_empty()
+        (!wanted.disjoint_outbound_intervals().is_empty()
             || !self.readers.is_empty()
             || !self.native.is_empty()
             || self.native_full.is_some()
@@ -33,10 +33,16 @@ impl WorkerShard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::{Config, EventSender, Metrics, RELOAD};
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::{
+        net::SocketAddr,
+        sync::{Arc, atomic::AtomicBool},
+    };
 
     #[test]
     fn port_reservations_expire_without_targets_or_reload() {
-        let (events, rx) = EventSender::channel(1).unwrap();
+        let (events, rx) = EventSender::channel(1).expect("channel");
         let mut worker = WorkerShard::new(
             0,
             1,
@@ -46,27 +52,32 @@ mod tests {
             events,
             rx,
         )
-        .unwrap();
+        .expect("worker");
         let now = Instant::now();
         let expires = now + RELOAD;
-        let empty = BTreeSet::new();
-        let local = "127.0.0.1:0".parse::<SocketAddr>().unwrap();
-        let reservation = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-        reservation.bind(&local.into()).unwrap();
-        let local = reservation.local_addr().unwrap().as_socket().unwrap();
-        let key = (local, "192.0.2.2:443".parse().unwrap());
+        let empty = CompiledRuleSet::default();
+        let local = "127.0.0.1:0".parse::<SocketAddr>().expect("local");
+        let reservation =
+            Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).expect("socket");
+        reservation.bind(&local.into()).expect("bind");
+        let local = reservation
+            .local_addr()
+            .expect("local_addr")
+            .as_socket()
+            .expect("socket addr");
+        let key = (local, "192.0.2.2:443".parse().expect("peer"));
         worker.retired_wire.insert(key, (expires, reservation));
         worker.retired_local.insert(key, expires);
         worker.native.insert((key, 3), expires);
         worker.native_full = Some(expires);
 
-        worker.maintain(now).unwrap();
+        worker.maintain(now).expect("maintain now");
         assert!(worker.retired_wire.contains_key(&key));
         assert_eq!(worker.maintenance_deadline(&empty, expires), Some(expires));
-        worker.maintain(expires).unwrap();
+        worker.maintain(expires).expect("maintain expire");
         assert!(worker.retired_wire.is_empty());
         assert_eq!(worker.maintenance_deadline(&empty, expires), None);
-        let reused = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
-        reused.bind(&local.into()).unwrap();
+        let reused = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).expect("reused");
+        reused.bind(&local.into()).expect("rebind");
     }
 }

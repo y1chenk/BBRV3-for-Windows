@@ -35,12 +35,12 @@ impl WanController {
         Self {
             engine: BbrV3Engine::new(0, mss, None, seed),
             stats,
-            view: Default::default(),
+            view: SenderView::default(),
             mss,
             lost_in_round: 0,
             delivered_in_round: 0,
             round_end: 0,
-            loss: Default::default(),
+            loss: RoundEwma::default(),
             delivered_bytes: 0,
             last_bytes: 0,
             last_us: 0,
@@ -161,8 +161,11 @@ impl Congestion for WanController {
         }
         let elapsed = us.saturating_sub(self.last_us);
         let throughput = if elapsed >= 250_000 {
-            let bps = ((u128::from(self.delivered_bytes - self.last_bytes) * 8_000_000)
-                / u128::from(elapsed)) as u64;
+            let bps = u64::try_from(
+                (u128::from(self.delivered_bytes - self.last_bytes) * 8_000_000)
+                    / u128::from(elapsed),
+            )
+            .unwrap_or(u64::MAX);
             self.last_bytes = self.delivered_bytes;
             self.last_us = us;
             Some((us, bps))

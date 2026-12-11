@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 
 /// The Windows kernel evaluates the directional peer predicate before capture.
+#[must_use]
 pub fn filter_for(targets: &BTreeSet<IpAddr>) -> String {
     if targets.is_empty() {
         return "false".into();
@@ -22,10 +23,11 @@ pub fn filter_for(targets: &BTreeSet<IpAddr>) -> String {
     )
 }
 
-pub(crate) fn ip_field(ip: IpAddr) -> &'static str {
+pub(crate) const fn ip_field(ip: IpAddr) -> &'static str {
     if ip.is_ipv4() { "ip" } else { "ipv6" }
 }
 
+#[must_use]
 pub fn ip_builder(src: IpAddr, dst: IpAddr) -> Option<PacketBuilderStep<IpHeaders>> {
     match (src, dst) {
         (IpAddr::V4(src), IpAddr::V4(dst)) => {
@@ -46,6 +48,7 @@ pub struct Segment<'a> {
     pub payload: &'a [u8],
 }
 
+#[must_use]
 pub fn parse(packet: &[u8]) -> Option<Segment<'_>> {
     let (src, dst, ipv4, segment) = match packet.first()? >> 4 {
         4 => {
@@ -89,6 +92,7 @@ pub fn parse(packet: &[u8]) -> Option<Segment<'_>> {
 
 /// Only admit ordinary active opens. TCP authentication, MPTCP, Fast Open,
 /// IP options and unknown extensions retain their native end-to-end semantics.
+#[must_use]
 pub fn candidate(seg: &Segment<'_>) -> bool {
     if !seg.tcp.syn()
         || seg.tcp.ack()
@@ -106,16 +110,17 @@ pub fn candidate(seg: &Segment<'_>) -> bool {
             0 => return true,
             1 => options = rest,
             2 | 3 | 4 | 8 => {
-                let expected = match kind {
+                let expected: u8 = match kind {
                     2 => 4,
                     3 => 3,
                     4 => 2,
                     _ => 10,
                 };
-                if rest.first() != Some(&(expected as u8)) || options.len() < expected {
+                let expected_len = usize::from(expected);
+                if rest.first() != Some(&expected) || options.len() < expected_len {
                     return false;
                 }
-                options = &options[expected..];
+                options = &options[expected_len..];
             }
             _ => return false,
         }
@@ -123,11 +128,12 @@ pub fn candidate(seg: &Segment<'_>) -> bool {
     true
 }
 
+#[must_use]
 pub fn valid_checksums(seg: &Segment<'_>) -> bool {
     seg.ipv4
         .as_ref()
         .is_none_or(|ip| ip.header_checksum() == ip.to_header().calc_header_checksum())
-        && super::checksum::tcp(seg) == seg.tcp.checksum()
+        && super::checksum::tcp(seg) == Some(seg.tcp.checksum())
 }
 
 /// Rebuild both checksums, including IPv4/TCP options, the pseudo-header
@@ -137,7 +143,9 @@ pub fn checksums(packet: &mut [u8]) -> bool {
         return false;
     };
     let offset = seg.ipv4.as_ref().map_or(40, |ip| ip.slice().len()) + 16;
-    let tcp = super::checksum::tcp(&seg);
+    let Some(tcp) = super::checksum::tcp(&seg) else {
+        return false;
+    };
     let ip = seg.ipv4.map(|ip| ip.to_header().calc_header_checksum());
     if let Some(ip) = ip {
         packet[10..12].copy_from_slice(&ip.to_be_bytes());

@@ -37,14 +37,19 @@ pub struct TcpListener {
 
 impl std::fmt::Debug for TcpListener {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TcpListener").field("local", &self.listener.local).finish()
+        f.debug_struct("TcpListener")
+            .field("local", &self.listener.local)
+            .finish()
     }
 }
 
 impl TcpListener {
     pub(crate) fn bind(stack: &Stack, local: Local, options: ListenOptions) -> Result<TcpListener> {
         let listener = stack.inner.listeners.add(local, options)?;
-        Ok(TcpListener { stack: stack.clone(), listener })
+        Ok(TcpListener {
+            stack: stack.clone(),
+            listener,
+        })
     }
 
     /// What the listener is bound to.
@@ -54,16 +59,29 @@ impl TcpListener {
 
     fn next(&self, waker: Option<&Waker>) -> Result<Option<Incoming>> {
         while let Some((shard, id)) = self.listener.next(waker)? {
-            let stream = TcpStream { stack: self.stack.clone(), shard, id };
+            let stream = TcpStream {
+                stack: self.stack.clone(),
+                shard,
+                id,
+            };
             // A connection that has ended while it waited is gone, and is passed over.
             let taken = stream.with(|_, conn| {
                 conn.owned = true;
                 conn.listener = None;
                 conn.queued = false;
-                ((conn.tuple.local, conn.tuple.remote, conn.peer_syn.take()), false)
+                (
+                    (conn.tuple.local, conn.tuple.remote, conn.peer_syn.take()),
+                    false,
+                )
             });
             if let Ok((local, peer, Some(syn))) = taken {
-                return Ok(Some(Incoming { stream, local, peer, options: syn.0, interface: syn.1 }));
+                return Ok(Some(Incoming {
+                    stream,
+                    local,
+                    peer,
+                    options: syn.0,
+                    interface: syn.1,
+                }));
             }
         }
         Ok(None)
@@ -94,7 +112,12 @@ impl Drop for TcpListener {
         self.stack.inner.listeners.remove(&self.listener);
         for (shard, id) in self.listener.close() {
             // Nobody will take these any more: they are reset, and gone with that.
-            TcpStream { stack: self.stack.clone(), shard, id }.abort();
+            TcpStream {
+                stack: self.stack.clone(),
+                shard,
+                id,
+            }
+            .abort();
         }
     }
 }
@@ -134,7 +157,10 @@ pub struct Incoming {
 
 impl std::fmt::Debug for Incoming {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Incoming").field("local", &self.local).field("peer", &self.peer).finish()
+        f.debug_struct("Incoming")
+            .field("local", &self.local)
+            .field("peer", &self.peer)
+            .finish()
     }
 }
 
@@ -197,7 +223,14 @@ impl Incoming {
                 (State::Pending, Reject::Reset) => {
                     // The answer to a SYN nobody takes (RFC 9293, section 3.10.7.1).
                     let ack = conn.rcv.irs.wrapping_add(1);
-                    output::bare(context, &conn.tuple, 0, ack, Flags::RST | Flags::ACK, Marks::of(conn));
+                    output::bare(
+                        context,
+                        &conn.tuple,
+                        0,
+                        ack,
+                        Flags::RST | Flags::ACK,
+                        Marks::of(conn),
+                    );
                     conn.fail(context, Error::Closed);
                 }
                 (State::Pending, Reject::Unreachable(why)) => {
@@ -207,7 +240,14 @@ impl Incoming {
                         Unreachable::Port => Problem::Port,
                         Unreachable::Prohibited => Problem::Prohibited,
                     };
-                    icmp::error_for_syn(context, conn.tuple.local, conn.tuple.remote, conn.rcv.irs, conn.port, problem);
+                    icmp::error_for_syn(
+                        context,
+                        conn.tuple.local,
+                        conn.tuple.remote,
+                        conn.rcv.irs,
+                        conn.port,
+                        problem,
+                    );
                     conn.fail(context, Error::Closed);
                 }
                 _ => abort(context, conn),
@@ -276,7 +316,9 @@ impl TcpStream {
     /// that a network or a host cannot be reached, that packets run out of hops. The
     /// connection goes on all the same (RFC 9293, section 3.9.2.2).
     pub fn take_error(&self) -> Option<Error> {
-        self.with(|_, conn| (conn.soft_error.take(), false)).ok().flatten()
+        self.with(|_, conn| (conn.soft_error.take(), false))
+            .ok()
+            .flatten()
     }
 
     /// What the connection knows about itself.
@@ -301,7 +343,8 @@ impl TcpStream {
     pub fn tuple_reusable(&self) -> bool {
         let shard = self.stack.inner.shards[self.shard as usize].lock();
         shard.get(self.id).is_none_or(|conn| {
-            matches!(conn.state, State::Closed | State::TimeWait) && !shard.timewait.contains_key(&conn.tuple)
+            matches!(conn.state, State::Closed | State::TimeWait)
+                && !shard.timewait.contains_key(&conn.tuple)
         })
     }
 
@@ -316,7 +359,9 @@ impl TcpStream {
                     park(&mut conn.write_waker, waker);
                     None
                 }
-                State::Closed if conn.error.is_some() => Some(Err(conn.error.unwrap_or(Error::Closed))),
+                State::Closed if conn.error.is_some() => {
+                    Some(Err(conn.error.unwrap_or(Error::Closed)))
+                }
                 _ => Some(Ok(())),
             };
             (state, false)
@@ -329,12 +374,22 @@ impl TcpStream {
     }
 
     /// The next piece of data, cut to `max` bytes; what is cut off stays for the next call.
-    pub(crate) fn receive(&self, waker: Option<&Waker>, max: usize) -> Result<Option<Option<Bytes>>> {
+    pub(crate) fn receive(
+        &self,
+        waker: Option<&Waker>,
+        max: usize,
+    ) -> Result<Option<Option<Bytes>>> {
         self.with(|context, conn| {
             // The buffer follows what the application takes, while the stack has memory to
             // spare.
             let grow = context.inner.memory.pressure() == Pressure::Low;
-            conn.rcv.tune(context.now, conn.snd.rtt.smoothed(), u64::from(conn.snd.mss), u64::from(conn.options.receive_buffer.1), grow);
+            conn.rcv.tune(
+                context.now,
+                conn.snd.rtt.smoothed(),
+                u64::from(conn.snd.mss),
+                u64::from(conn.options.receive_buffer.1),
+                grow,
+            );
             if let Some(mut chunk) = conn.rcv.read(&context.inner.memory) {
                 if chunk.len() > max {
                     let head = chunk.split_to(max);
@@ -346,7 +401,10 @@ impl TcpStream {
                 // window hears of it at once.
                 let advertised = conn.rcv.edge.saturating_sub(conn.rcv.nxt);
                 let room = conn.rcv.window();
-                let update = conn.is_synchronized() && !conn.peer_finished() && room >= 2 * advertised && room >= advertised + conn.rcv.step(u64::from(conn.snd.mss));
+                let update = conn.is_synchronized()
+                    && !conn.peer_finished()
+                    && room >= 2 * advertised
+                    && room >= advertised + conn.rcv.step(u64::from(conn.snd.mss));
                 conn.ack.needed |= update;
                 return (Ok(Some(Some(chunk.bytes))), update);
             }
@@ -396,14 +454,18 @@ impl TcpStream {
             };
             let mut written = 0;
             while room != 0 {
-                let Some(first) = pending.front_mut() else { break };
+                let Some(first) = pending.front_mut() else {
+                    break;
+                };
                 let count = room.min(first.len() as u64) as usize;
                 let bytes = if count == first.len() {
                     pending.pop_front().expect("a first piece is present")
                 } else {
                     first.split_to(count)
                 };
-                conn.snd.queue.push(&context.inner.memory, Chunk::plain(bytes));
+                conn.snd
+                    .queue
+                    .push(&context.inner.memory, Chunk::plain(bytes));
                 written += count;
                 room -= count as u64;
             }
@@ -427,7 +489,9 @@ impl TcpStream {
             if taken == 0 {
                 return (Ok(0), false);
             }
-            conn.snd.queue.push(&context.inner.memory, Chunk::plain(bytes.split_to(taken)));
+            conn.snd
+                .queue
+                .push(&context.inner.memory, Chunk::plain(bytes.split_to(taken)));
             (Ok(taken), true)
         })?
     }
@@ -583,8 +647,15 @@ fn room(context: &Context<'_>, conn: &mut Tcb, waker: Option<&Waker>) -> Result<
         let memory = &context.inner.memory;
         let left = memory.limit().saturating_sub(memory.used());
         let reserved = (2 * u64::from(conn.snd.mss)).saturating_sub(conn.snd.queue.charged());
-        conn.send_room().min(if memory.bounded_tcp() { left } else { left.max(reserved) })
-    } else if matches!(conn.state, State::Pending | State::SynSent | State::SynReceived) {
+        conn.send_room().min(if memory.bounded_tcp() {
+            left
+        } else {
+            left.max(reserved)
+        })
+    } else if matches!(
+        conn.state,
+        State::Pending | State::SynSent | State::SynReceived
+    ) {
         0
     } else {
         return Err(Error::Closed);
@@ -616,11 +687,18 @@ fn finish(conn: &mut Tcb) -> bool {
 /// Works on the connection with the number `id` in the shard `shard`, if it is still there.
 /// `work` says with its second result whether the connection may have something to send or a
 /// timer to set afterwards.
-fn work_on<R>(inner: &Inner, shard: u32, id: ConnId, work: impl FnOnce(&mut Context<'_>, &mut Tcb) -> (R, bool)) -> Result<R> {
+fn work_on<R>(
+    inner: &Inner,
+    shard: u32,
+    id: ConnId,
+    work: impl FnOnce(&mut Context<'_>, &mut Tcb) -> (R, bool),
+) -> Result<R> {
     let mut context = Context::new(inner, inner.time());
     let result = {
         let mut shard = context.shard(shard as usize);
-        let Some(mut conn) = shard.take(id) else { return Err(Error::Closed) };
+        let Some(mut conn) = shard.take(id) else {
+            return Err(Error::Closed);
+        };
         let (result, changed) = work(&mut context, &mut conn);
         if changed {
             shard.settle(&mut context, conn);
@@ -653,14 +731,20 @@ impl Drop for TcpStream {
             // It is one of those that nobody holds any more, the latest of them.
             let order = inner.let_go_order.fetch_add(1, Ordering::Relaxed);
             conn.let_go = Some(order);
-            inner.let_go.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(order, (conn.shard, conn.id));
+            inner
+                .let_go
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(order, (conn.shard, conn.id));
             conn.read_waker = None;
             conn.write_waker = None;
             match conn.state {
                 State::Closed | State::TimeWait => {}
                 // A handshake nobody waits for any more is not worth finishing, unless Fast
                 // Open has the connection carry data already: that is sent, and closed after.
-                State::Pending | State::SynSent | State::SynReceived if !conn.opens_fast() => abort(context, conn),
+                State::Pending | State::SynSent | State::SynReceived if !conn.opens_fast() => {
+                    abort(context, conn)
+                }
                 // Data that arrived and was never read: the peer is told that it went nowhere.
                 _ if conn.rcv.queued > 0 => abort(context, conn),
                 _ => {
@@ -679,13 +763,20 @@ impl Drop for TcpStream {
         // first are reset, however far their closing has come.
         loop {
             let oldest = {
-                let let_go = inner.let_go.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let let_go = inner
+                    .let_go
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let_go.len() <= inner.limits.let_go {
                     break;
                 }
-                let_go.first_key_value().map(|(order, place)| (*order, *place))
+                let_go
+                    .first_key_value()
+                    .map(|(order, place)| (*order, *place))
             };
-            let Some((order, (shard, id))) = oldest else { break };
+            let Some((order, (shard, id))) = oldest else {
+                break;
+            };
             let known = work_on(inner, shard, id, |context, conn| {
                 if conn.let_go == Some(order) {
                     abort(context, conn);
@@ -693,7 +784,11 @@ impl Drop for TcpStream {
                 ((), true)
             });
             if known.is_err() {
-                inner.let_go.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&order);
+                inner
+                    .let_go
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&order);
             }
         }
     }
@@ -707,11 +802,16 @@ pub struct Connect {
 impl std::future::Future for Connect {
     type Output = Result<TcpStream>;
 
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Result<TcpStream>> {
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Result<TcpStream>> {
         match &self.stream {
             Some(Ok(stream)) => match stream.poll_established(cx) {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(Ok(())) => Poll::Ready(self.stream.take().expect("the stream was just looked at")),
+                Poll::Ready(Ok(())) => {
+                    Poll::Ready(self.stream.take().expect("the stream was just looked at"))
+                }
                 Poll::Ready(Err(error)) => {
                     self.stream = None;
                     Poll::Ready(Err(error))
@@ -733,11 +833,23 @@ impl Connect {
 
 /// Opens a connection from `local`, or from the address and a port the stack chooses, to
 /// `peer`.
-pub(crate) fn connect(stack: &Stack, local: Option<SocketAddr>, peer: SocketAddr, options: TcpOptions) -> Connect {
-    Connect { stream: Some(open(stack, local, peer, options)) }
+pub(crate) fn connect(
+    stack: &Stack,
+    local: Option<SocketAddr>,
+    peer: SocketAddr,
+    options: TcpOptions,
+) -> Connect {
+    Connect {
+        stream: Some(open(stack, local, peer, options)),
+    }
 }
 
-fn open(stack: &Stack, local: Option<SocketAddr>, peer: SocketAddr, options: TcpOptions) -> Result<TcpStream> {
+fn open(
+    stack: &Stack,
+    local: Option<SocketAddr>,
+    peer: SocketAddr,
+    options: TcpOptions,
+) -> Result<TcpStream> {
     let inner = &stack.inner;
     if peer.port() == 0 || peer.ip().is_unspecified() || peer.ip().is_multicast() {
         return Err(Error::InvalidInput);
@@ -750,7 +862,9 @@ fn open(stack: &Stack, local: Option<SocketAddr>, peer: SocketAddr, options: Tcp
     if matches!(peer.ip(), std::net::IpAddr::V4(v4) if config.is_broadcast(v4)) {
         return Err(Error::InvalidInput);
     }
-    let from = local.map(|local| local.ip()).filter(|ip| !ip.is_unspecified());
+    let from = local
+        .map(|local| local.ip())
+        .filter(|ip| !ip.is_unspecified());
     let path = ip::route(&config, peer.ip(), from, None)?;
     if inner.connections.load(Ordering::Relaxed) >= inner.limits.connections {
         return Err(Error::LimitReached);
@@ -759,17 +873,35 @@ fn open(stack: &Stack, local: Option<SocketAddr>, peer: SocketAddr, options: Tcp
     let keys = &inner.keys;
     // What the SYN does about Fast Open: with a cookie of the server at hand it waits for
     // the application's first data.
-    let fast_open = if options.fast_open { inner.fast_open.lock().unwrap_or_else(std::sync::PoisonError::into_inner).plan(peer.ip(), now) } else { None };
+    let fast_open = if options.fast_open {
+        inner
+            .fast_open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .plan(peer.ip(), now)
+    } else {
+        None
+    };
     // Puts a connection from `port` in its shard, unless the two ends are taken.
     let place = |context: &mut Context<'_>, port: u16| -> Option<(u32, ConnId)> {
-        let tuple = Tuple { local: SocketAddr::new(path.src, port), remote: peer };
+        let tuple = Tuple {
+            local: SocketAddr::new(path.src, port),
+            remote: peer,
+        };
         let index = inner.shard_of(&tuple);
         let mut shard = context.shard(index);
         if shard.table.contains_key(&tuple) || shard.timewait.contains_key(&tuple) {
             return None;
         }
         let now = context.now;
-        let mut conn = Box::new(Tcb::new(tuple, State::SynSent, options.clone(), initial_sequence(keys, &tuple, now), path.mtu(), now));
+        let mut conn = Box::new(Tcb::new(
+            tuple,
+            State::SynSent,
+            options.clone(),
+            initial_sequence(keys, &tuple, now),
+            path.mtu(),
+            now,
+        ));
         conn.ts_offset = timestamp_offset(keys, &tuple);
         conn.flow_label = flow_label(keys, &tuple);
         conn.path = Some((path.clone(), config.version));
@@ -786,7 +918,10 @@ fn open(stack: &Stack, local: Option<SocketAddr>, peer: SocketAddr, options: Tcp
     let placed = match local.map(|local| local.port()).filter(|port| *port != 0) {
         Some(port) => place(&mut context, port).ok_or(Error::AddressInUse),
         None => {
-            let mut ports = inner.ports.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut ports = inner
+                .ports
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut placed = None;
             ports.choose(keys, path.src, peer, |port| {
                 if inner.listeners.uses_port(port) {
@@ -800,9 +935,17 @@ fn open(stack: &Stack, local: Option<SocketAddr>, peer: SocketAddr, options: Tcp
     };
     if placed.is_ok() {
         inner.connections.fetch_add(1, Ordering::Relaxed);
-        inner.stats.tcp.connections_opened.fetch_add(1, Ordering::Relaxed);
+        inner
+            .stats
+            .tcp
+            .connections_opened
+            .fetch_add(1, Ordering::Relaxed);
     }
     context.finish();
     let (shard, id) = placed?;
-    Ok(TcpStream { stack: stack.clone(), shard, id })
+    Ok(TcpStream {
+        stack: stack.clone(),
+        shard,
+        id,
+    })
 }

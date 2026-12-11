@@ -22,7 +22,12 @@ pub struct Prr {
 impl Prr {
     /// Begins a reduction to `target` bytes for the connection `sender` describes.
     pub fn new(target: u32, sender: &Sender) -> Prr {
-        Prr { target, flight: sender.flight.saturating_sub(sender.sacked).max(1), delivered: 0, out: 0 }
+        Prr {
+            target,
+            flight: sender.flight.saturating_sub(sender.sacked).max(1),
+            delivered: 0,
+            out: 0,
+        }
     }
 
     /// The size the window is to have at the end.
@@ -51,10 +56,14 @@ impl Prr {
         self.delivered += u64::from(sample.delivered);
         let (target, in_flight) = (u64::from(self.target), u64::from(sender.in_flight));
         let mut send = if in_flight > target {
-            let share = (u128::from(self.delivered) * u128::from(target)).div_ceil(u128::from(self.flight));
+            let share =
+                (u128::from(self.delivered) * u128::from(target)).div_ceil(u128::from(self.flight));
             (share.min(u128::from(u64::MAX)) as u64).saturating_sub(self.out)
         } else {
-            let mut send = self.delivered.saturating_sub(self.out).max(u64::from(sample.delivered));
+            let mut send = self
+                .delivered
+                .saturating_sub(self.out)
+                .max(u64::from(sample.delivered));
             // An acknowledgment that moves on and tells of no further loss shows that the
             // repair goes well.
             if sample.acked > 0 && sample.lost == 0 {
@@ -91,7 +100,12 @@ mod tests {
     }
 
     fn sample(delivered: u32, acked: u32, lost: u32) -> RateSample {
-        RateSample { delivered, acked, lost, ..RateSample::default() }
+        RateSample {
+            delivered,
+            acked,
+            lost,
+            ..RateSample::default()
+        }
     }
 
     #[test]
@@ -103,7 +117,9 @@ mod tests {
         let mut sent = 0;
         for _ in 0..18 {
             in_flight -= 1000;
-            let window = prr.on_ack(&sample(1000, 0, 0), &sender(in_flight, 20_000)).unwrap();
+            let window = prr
+                .on_ack(&sample(1000, 0, 0), &sender(in_flight, 20_000))
+                .unwrap();
             while in_flight + 1000 <= window {
                 in_flight += 1000;
                 sent += 1;
@@ -118,7 +134,10 @@ mod tests {
     fn the_first_acknowledgment_lets_the_lost_packet_out() {
         let mut prr = Prr::new(9000, &sender(10_000, 10_000));
         // What is in flight is at the target already, and nothing was sent: one packet goes.
-        assert_eq!(prr.on_ack(&sample(1000, 0, 1000), &sender(9000, 10_000)), Some(10_000));
+        assert_eq!(
+            prr.on_ack(&sample(1000, 0, 1000), &sender(9000, 10_000)),
+            Some(10_000)
+        );
         assert_eq!(prr.on_ack(&sample(0, 0, 0), &sender(9000, 10_000)), None);
     }
 
@@ -127,12 +146,21 @@ mod tests {
         // Most of the flight was lost: what is delivered goes out again, and a packet more
         // while acknowledgments move on without telling of more loss.
         let mut prr = Prr::new(10_000, &sender(4000, 20_000));
-        assert_eq!(prr.on_ack(&sample(1000, 1000, 0), &sender(3000, 20_000)), Some(5000));
+        assert_eq!(
+            prr.on_ack(&sample(1000, 1000, 0), &sender(3000, 20_000)),
+            Some(5000)
+        );
         prr.on_sent(2000);
         // More loss: only what was delivered.
-        assert_eq!(prr.on_ack(&sample(1000, 0, 1000), &sender(3000, 20_000)), Some(4000));
+        assert_eq!(
+            prr.on_ack(&sample(1000, 0, 1000), &sender(3000, 20_000)),
+            Some(4000)
+        );
         // Never beyond the target.
-        assert_eq!(prr.on_ack(&sample(9000, 9000, 0), &sender(9500, 20_000)), Some(10_000));
+        assert_eq!(
+            prr.on_ack(&sample(9000, 9000, 0), &sender(9500, 20_000)),
+            Some(10_000)
+        );
         assert_eq!(prr.target(), 10_000);
     }
 }

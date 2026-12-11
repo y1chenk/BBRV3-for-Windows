@@ -81,7 +81,10 @@ impl Message {
     /// Reads an ICMPv6 message that is one of MLD. `Ok(None)` for any other type.
     pub fn parse(message: &[u8]) -> Result<Option<Message>> {
         need(message, 8)?;
-        let is_mld = matches!(message[0], kind::MLD_QUERY | kind::MLD_REPORT | kind::MLD_DONE | kind::MLD2_REPORT);
+        let is_mld = matches!(
+            message[0],
+            kind::MLD_QUERY | kind::MLD_REPORT | kind::MLD_DONE | kind::MLD2_REPORT
+        );
         if !is_mld {
             return Ok(None);
         }
@@ -94,8 +97,17 @@ impl Message {
                 let (auxiliary, sources) = (usize::from(rest[1]) * 4, usize::from(get16(rest, 2)));
                 let len = 20 + sources * 16 + auxiliary;
                 need(rest, len)?;
-                let sources = rest[20..20 + sources * 16].as_chunks::<16>().0.iter().map(|source| get_v6(source, 0)).collect();
-                records.push(Record { kind: rest[0], group: get_v6(rest, 4), sources });
+                let sources = rest[20..20 + sources * 16]
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|source| get_v6(source, 0))
+                    .collect();
+                records.push(Record {
+                    kind: rest[0],
+                    group: get_v6(rest, 4),
+                    sources,
+                });
                 rest = &rest[len..];
             }
             return Ok(Some(Message::Report2 { records }));
@@ -110,7 +122,11 @@ impl Message {
                     len if len >= 28 => (true, decode(code)),
                     _ => return Err(Error::Truncated),
                 };
-                Message::Query { version2, max_response: Duration::from_millis(u64::from(millis)), group }
+                Message::Query {
+                    version2,
+                    max_response: Duration::from_millis(u64::from(millis)),
+                    group,
+                }
             }
             kind::MLD_REPORT => Message::Report { group },
             _ => Message::Done { group },
@@ -122,7 +138,11 @@ impl Message {
     /// sources.
     pub fn emit(&self, out: &mut Vec<u8>) {
         match self {
-            Message::Query { version2, max_response, group } => {
+            Message::Query {
+                version2,
+                max_response,
+                group,
+            } => {
                 let millis = max_response.as_millis().min(0x7fff) as u16;
                 out.extend_from_slice(&[kind::MLD_QUERY, 0, 0, 0]);
                 out.extend_from_slice(&millis.to_be_bytes());
@@ -133,7 +153,11 @@ impl Message {
                 }
             }
             Message::Report { group } | Message::Done { group } => {
-                let kind = if matches!(self, Message::Report { .. }) { kind::MLD_REPORT } else { kind::MLD_DONE };
+                let kind = if matches!(self, Message::Report { .. }) {
+                    kind::MLD_REPORT
+                } else {
+                    kind::MLD_DONE
+                };
                 out.extend_from_slice(&[kind, 0, 0, 0, 0, 0, 0, 0]);
                 out.extend_from_slice(&group.octets());
             }
@@ -164,7 +188,12 @@ mod tests {
         let mut bytes = vec![131, 0, 0x12, 0x34, 0, 0, 0, 0];
         bytes.extend_from_slice(&"ff02::1:ff12:3456".parse::<Ipv6Addr>().unwrap().octets());
         let message = Message::parse(&bytes).unwrap().unwrap();
-        assert_eq!(message, Message::Report { group: "ff02::1:ff12:3456".parse().unwrap() });
+        assert_eq!(
+            message,
+            Message::Report {
+                group: "ff02::1:ff12:3456".parse().unwrap()
+            }
+        );
         let mut out = Vec::new();
         message.emit(&mut out);
         bytes[2] = 0;
@@ -178,23 +207,52 @@ mod tests {
     fn queries_tell_their_version_by_their_length() {
         let mut query = vec![130, 0, 0, 0, 0x03, 0xe8, 0, 0];
         query.extend_from_slice(&[0; 16]);
-        assert_eq!(Message::parse(&query), Ok(Some(Message::Query { version2: false, max_response: Duration::from_secs(1), group: Ipv6Addr::UNSPECIFIED })));
+        assert_eq!(
+            Message::parse(&query),
+            Ok(Some(Message::Query {
+                version2: false,
+                max_response: Duration::from_secs(1),
+                group: Ipv6Addr::UNSPECIFIED
+            }))
+        );
         query.extend_from_slice(&[2, 125]);
         assert_eq!(Message::parse(&query), Err(Error::Truncated));
         query.extend_from_slice(&[0, 0]);
-        assert_eq!(Message::parse(&query), Ok(Some(Message::Query { version2: true, max_response: Duration::from_secs(1), group: Ipv6Addr::UNSPECIFIED })));
+        assert_eq!(
+            Message::parse(&query),
+            Ok(Some(Message::Query {
+                version2: true,
+                max_response: Duration::from_secs(1),
+                group: Ipv6Addr::UNSPECIFIED
+            }))
+        );
         // Mantissa 1, exponent 2: (1 | 4096) << 5 milliseconds.
         query[4] = 0xa0;
         query[5] = 0x01;
-        assert_eq!(Message::parse(&query), Ok(Some(Message::Query { version2: true, max_response: Duration::from_millis(131_104), group: Ipv6Addr::UNSPECIFIED })));
+        assert_eq!(
+            Message::parse(&query),
+            Ok(Some(Message::Query {
+                version2: true,
+                max_response: Duration::from_millis(131_104),
+                group: Ipv6Addr::UNSPECIFIED
+            }))
+        );
     }
 
     #[test]
     fn a_version_2_report_lists_its_groups() {
         let message = Message::Report2 {
             records: vec![
-                Record { kind: CHANGE_TO_EXCLUDE, group: "ff02::1:ff00:1".parse().unwrap(), sources: vec![] },
-                Record { kind: MODE_IS_EXCLUDE, group: "ff05::7".parse().unwrap(), sources: vec!["fd00::9".parse().unwrap()] },
+                Record {
+                    kind: CHANGE_TO_EXCLUDE,
+                    group: "ff02::1:ff00:1".parse().unwrap(),
+                    sources: vec![],
+                },
+                Record {
+                    kind: MODE_IS_EXCLUDE,
+                    group: "ff05::7".parse().unwrap(),
+                    sources: vec!["fd00::9".parse().unwrap()],
+                },
             ],
         };
         let mut out = Vec::new();
@@ -206,10 +264,24 @@ mod tests {
 
     fn message() -> impl Strategy<Value = Message> {
         let group = any::<u128>().prop_map(Ipv6Addr::from);
-        let record = (1u8..=6, any::<u128>(), prop::collection::vec(any::<u128>(), 0..3))
-            .prop_map(|(kind, group, sources)| Record { kind, group: Ipv6Addr::from(group), sources: sources.into_iter().map(Ipv6Addr::from).collect() });
+        let record = (
+            1u8..=6,
+            any::<u128>(),
+            prop::collection::vec(any::<u128>(), 0..3),
+        )
+            .prop_map(|(kind, group, sources)| Record {
+                kind,
+                group: Ipv6Addr::from(group),
+                sources: sources.into_iter().map(Ipv6Addr::from).collect(),
+            });
         prop_oneof![
-            (any::<bool>(), 0u64..0x8000, group.clone()).prop_map(|(version2, millis, group)| Message::Query { version2, max_response: Duration::from_millis(millis), group }),
+            (any::<bool>(), 0u64..0x8000, group.clone()).prop_map(|(version2, millis, group)| {
+                Message::Query {
+                    version2,
+                    max_response: Duration::from_millis(millis),
+                    group,
+                }
+            }),
             group.clone().prop_map(|group| Message::Report { group }),
             group.prop_map(|group| Message::Done { group }),
             prop::collection::vec(record, 0..4).prop_map(|records| Message::Report2 { records }),

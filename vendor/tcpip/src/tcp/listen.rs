@@ -53,7 +53,11 @@ pub struct ListenOptions {
 
 impl Default for ListenOptions {
     fn default() -> ListenOptions {
-        ListenOptions { handshake: Handshake::Immediate, backlog: 4096, connection: TcpOptions::default() }
+        ListenOptions {
+            handshake: Handshake::Immediate,
+            backlog: 4096,
+            connection: TcpOptions::default(),
+        }
     }
 }
 
@@ -105,7 +109,8 @@ impl Listener {
 
     /// Notes that the listener has answered a SYN with a cookie at `now`.
     pub fn cookie_given(&self, now: Instant) {
-        self.cookie_given.store(now.as_millis() + 1, Ordering::Relaxed);
+        self.cookie_given
+            .store(now.as_millis() + 1, Ordering::Relaxed);
     }
 
     /// Whether the listener has given out a cookie that may still come back at `now`.
@@ -181,7 +186,10 @@ pub(crate) struct Listeners {
 
 impl Listeners {
     pub fn new(key: Key) -> Listeners {
-        Listeners { parts: std::array::from_fn(|_| RwLock::new(HashMap::with_hasher(key))), any: RwLock::new(None) }
+        Listeners {
+            parts: std::array::from_fn(|_| RwLock::new(HashMap::with_hasher(key))),
+            any: RwLock::new(None),
+        }
     }
 
     /// Adds a listener, unless another one is bound to the same thing. A listener with a
@@ -190,7 +198,12 @@ impl Listeners {
         if options.backlog == 0 {
             return Err(Error::InvalidInput);
         }
-        let listener = Arc::new(Listener { local, options, queue: Mutex::new(Queue::default()), cookie_given: AtomicU64::new(0) });
+        let listener = Arc::new(Listener {
+            local,
+            options,
+            queue: Mutex::new(Queue::default()),
+            cookie_given: AtomicU64::new(0),
+        });
         let key = match local {
             Local::Any => {
                 let mut any = self.any.write().unwrap_or_else(PoisonError::into_inner);
@@ -205,7 +218,9 @@ impl Listeners {
             Local::Port(port) => (None, port),
             Local::Addr(addr) => (Some(addr.ip()), addr.port()),
         };
-        let mut part = self.parts[usize::from(key.1) % PARTS].write().unwrap_or_else(PoisonError::into_inner);
+        let mut part = self.parts[usize::from(key.1) % PARTS]
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         if part.contains_key(&key) {
             return Err(Error::AddressInUse);
         }
@@ -218,7 +233,10 @@ impl Listeners {
         let key = match listener.local {
             Local::Any => {
                 let mut any = self.any.write().unwrap_or_else(PoisonError::into_inner);
-                if any.as_ref().is_some_and(|current| Arc::ptr_eq(current, listener)) {
+                if any
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, listener))
+                {
                     *any = None;
                 }
                 return;
@@ -226,8 +244,13 @@ impl Listeners {
             Local::Port(port) => (None, port),
             Local::Addr(addr) => (Some(addr.ip()), addr.port()),
         };
-        let mut part = self.parts[usize::from(key.1) % PARTS].write().unwrap_or_else(PoisonError::into_inner);
-        if part.get(&key).is_some_and(|current| Arc::ptr_eq(current, listener)) {
+        let mut part = self.parts[usize::from(key.1) % PARTS]
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if part
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, listener))
+        {
             part.remove(&key);
         }
     }
@@ -235,17 +258,27 @@ impl Listeners {
     /// The listener that takes a SYN to `local`: the one on that address and port, else the
     /// one on that port, else the one that takes everything.
     pub fn find(&self, local: SocketAddr) -> Option<Arc<Listener>> {
-        let part = self.parts[usize::from(local.port()) % PARTS].read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(listener) = part.get(&(Some(local.ip()), local.port())).or_else(|| part.get(&(None, local.port()))) {
+        let part = self.parts[usize::from(local.port()) % PARTS]
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(listener) = part
+            .get(&(Some(local.ip()), local.port()))
+            .or_else(|| part.get(&(None, local.port())))
+        {
             return Some(listener.clone());
         }
         drop(part);
-        self.any.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.any
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether a listener is bound to the port `port`, on some address or on all.
     pub fn uses_port(&self, port: u16) -> bool {
-        let part = self.parts[usize::from(port) % PARTS].read().unwrap_or_else(PoisonError::into_inner);
+        let part = self.parts[usize::from(port) % PARTS]
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         part.keys().any(|(_, bound)| *bound == port)
     }
 }
@@ -258,37 +291,97 @@ mod tests {
     #[test]
     fn the_most_specific_listener_takes_a_syn() {
         let listeners = Listeners::new(Keys::new([0; 32]).tables);
-        let exact = listeners.add(Local::Addr("10.0.0.1:443".parse().unwrap()), ListenOptions::default()).unwrap();
-        let port = listeners.add(Local::Port(443), ListenOptions::default()).unwrap();
-        assert!(Arc::ptr_eq(&listeners.find("10.0.0.1:443".parse().unwrap()).unwrap(), &exact));
-        assert!(Arc::ptr_eq(&listeners.find("10.0.0.2:443".parse().unwrap()).unwrap(), &port));
+        let exact = listeners
+            .add(
+                Local::Addr("10.0.0.1:443".parse().unwrap()),
+                ListenOptions::default(),
+            )
+            .unwrap();
+        let port = listeners
+            .add(Local::Port(443), ListenOptions::default())
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &listeners.find("10.0.0.1:443".parse().unwrap()).unwrap(),
+            &exact
+        ));
+        assert!(Arc::ptr_eq(
+            &listeners.find("10.0.0.2:443".parse().unwrap()).unwrap(),
+            &port
+        ));
         assert!(listeners.find("10.0.0.1:80".parse().unwrap()).is_none());
         let any = listeners.add(Local::Any, ListenOptions::default()).unwrap();
-        assert!(Arc::ptr_eq(&listeners.find("10.0.0.1:80".parse().unwrap()).unwrap(), &any));
-        assert!(Arc::ptr_eq(&listeners.find("[fd00::1]:443".parse().unwrap()).unwrap(), &port));
-        assert_eq!(listeners.add(Local::Port(443), ListenOptions::default()).err(), Some(Error::AddressInUse));
-        assert_eq!(listeners.add(Local::Any, ListenOptions::default()).err(), Some(Error::AddressInUse));
-        assert_eq!(listeners.add(Local::Port(0), ListenOptions::default()).err(), Some(Error::InvalidInput));
-        assert_eq!(listeners.add(Local::Port(80), ListenOptions { backlog: 0, ..ListenOptions::default() }).err(), Some(Error::InvalidInput));
+        assert!(Arc::ptr_eq(
+            &listeners.find("10.0.0.1:80".parse().unwrap()).unwrap(),
+            &any
+        ));
+        assert!(Arc::ptr_eq(
+            &listeners.find("[fd00::1]:443".parse().unwrap()).unwrap(),
+            &port
+        ));
+        assert_eq!(
+            listeners
+                .add(Local::Port(443), ListenOptions::default())
+                .err(),
+            Some(Error::AddressInUse)
+        );
+        assert_eq!(
+            listeners.add(Local::Any, ListenOptions::default()).err(),
+            Some(Error::AddressInUse)
+        );
+        assert_eq!(
+            listeners
+                .add(Local::Port(0), ListenOptions::default())
+                .err(),
+            Some(Error::InvalidInput)
+        );
+        assert_eq!(
+            listeners
+                .add(
+                    Local::Port(80),
+                    ListenOptions {
+                        backlog: 0,
+                        ..ListenOptions::default()
+                    }
+                )
+                .err(),
+            Some(Error::InvalidInput)
+        );
         assert!(listeners.uses_port(443) && !listeners.uses_port(80));
         listeners.remove(&port);
-        assert!(Arc::ptr_eq(&listeners.find("10.0.0.2:443".parse().unwrap()).unwrap(), &any));
+        assert!(Arc::ptr_eq(
+            &listeners.find("10.0.0.2:443".parse().unwrap()).unwrap(),
+            &any
+        ));
         listeners.remove(&any);
         listeners.remove(&any);
         assert!(listeners.find("10.0.0.2:443".parse().unwrap()).is_none());
-        assert!(listeners.uses_port(443), "the listener on one address is still there");
+        assert!(
+            listeners.uses_port(443),
+            "the listener on one address is still there"
+        );
     }
 
     #[test]
     fn a_listener_admits_no_more_than_its_backlog() {
         let listeners = Listeners::new(Keys::new([0; 32]).tables);
-        let listener = listeners.add(Local::Port(80), ListenOptions { backlog: 2, ..ListenOptions::default() }).unwrap();
+        let listener = listeners
+            .add(
+                Local::Port(80),
+                ListenOptions {
+                    backlog: 2,
+                    ..ListenOptions::default()
+                },
+            )
+            .unwrap();
         assert!(listener.admit() && listener.admit() && !listener.admit());
         listener.gone();
         assert!(listener.admit());
         let mut wakers = Vec::new();
         assert!(listener.ready(3, ConnId::NONE, &mut wakers));
-        assert!(!listener.admit(), "a connection that waits for the application still counts");
+        assert!(
+            !listener.admit(),
+            "a connection that waits for the application still counts"
+        );
         assert_eq!(listener.next(None), Ok(Some((3, ConnId::NONE))));
         assert_eq!(listener.next(None), Ok(None));
         assert!(listener.admit());

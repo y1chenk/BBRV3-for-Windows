@@ -45,7 +45,10 @@ fn write(stream: &TcpStream, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Resul
             Err(error) => return Poll::Ready(Err(error.into())),
         };
         // Copied into blocks of the pool with no lock of the stack held.
-        let len = buf.len().min(WRITE).min(usize::try_from(room).unwrap_or(usize::MAX));
+        let len = buf
+            .len()
+            .min(WRITE)
+            .min(usize::try_from(room).unwrap_or(usize::MAX));
         let chunks = stream.stack().pool().copy(&buf[..len]);
         match stream.push(chunks) {
             // Another writer has taken the room in the meantime.
@@ -65,13 +68,21 @@ fn shutdown(stream: &TcpStream) -> Poll<io::Result<()>> {
 }
 
 impl AsyncRead for TcpStream {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         read(&self, cx, buf)
     }
 }
 
 impl AsyncWrite for TcpStream {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
         write(&self, cx, buf)
     }
 
@@ -123,13 +134,21 @@ impl Drop for WriteHalf {
 }
 
 impl AsyncRead for ReadHalf {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         read(&self.0, cx, buf)
     }
 }
 
 impl AsyncWrite for WriteHalf {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
         write(&self.0, cx, buf)
     }
 
@@ -152,9 +171,25 @@ mod tests {
     #[test]
     fn a_send_buffer_that_another_writer_has_filled_takes_nothing() {
         let stack = Stack::builder([9; 32]).build(Instant::ZERO);
-        let options = ListenOptions { connection: TcpOptions { receive_buffer: (4096, 4096), ..TcpOptions::default() }, ..ListenOptions::default() };
+        let options = ListenOptions {
+            connection: TcpOptions {
+                receive_buffer: (4096, 4096),
+                ..TcpOptions::default()
+            },
+            ..ListenOptions::default()
+        };
         let _listener = stack.tcp_listen(Local::Port(80), options).unwrap();
-        let client = stack.tcp_connect(None, "127.0.0.1:80".parse().unwrap(), TcpOptions { send_buffer: (2048, 2048), ..TcpOptions::default() }).into_stream().unwrap();
+        let client = stack
+            .tcp_connect(
+                None,
+                "127.0.0.1:80".parse().unwrap(),
+                TcpOptions {
+                    send_buffer: (2048, 2048),
+                    ..TcpOptions::default()
+                },
+            )
+            .into_stream()
+            .unwrap();
         // The server reads nothing: its window closes, and the client's send buffer fills.
         let mut data = Bytes::from(vec![1u8; 64 << 10]);
         while client.try_send(&mut data).is_ok() {}

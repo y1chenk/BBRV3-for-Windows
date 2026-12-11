@@ -38,7 +38,11 @@ pub struct UdpSocket {
 
 impl std::fmt::Debug for UdpSocket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UdpSocket").field("local", &self.bound.shared.local).field("peer", &self.bound.shared.peer()).field("end", &self.end).finish()
+        f.debug_struct("UdpSocket")
+            .field("local", &self.bound.shared.local)
+            .field("peer", &self.bound.shared.peer())
+            .field("end", &self.end)
+            .finish()
     }
 }
 
@@ -46,9 +50,19 @@ impl UdpSocket {
     pub(crate) fn bind(stack: &Stack, local: Local, options: UdpOptions) -> Result<UdpSocket> {
         let inner = &stack.inner;
         // Where the search for a free port starts, for a socket that names none.
-        let first = inner.numbers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next_u32() as u16;
+        let first = inner
+            .numbers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_u32() as u16;
         let shared = inner.udp.bind(local, options, first)?;
-        Ok(UdpSocket { bound: Arc::new(Bound { stack: stack.clone(), shared }), end: 0 })
+        Ok(UdpSocket {
+            bound: Arc::new(Bound {
+                stack: stack.clone(),
+                shared,
+            }),
+            end: 0,
+        })
     }
 
     fn shared(&self) -> &Shared {
@@ -81,8 +95,15 @@ impl UdpSocket {
     ///
     /// When the socket has no receive end of this index.
     pub fn receiver(&self, index: usize) -> UdpSocket {
-        assert!(index < self.receivers(), "a socket of {} receive ends has no end {index}", self.receivers());
-        UdpSocket { bound: self.bound.clone(), end: index }
+        assert!(
+            index < self.receivers(),
+            "a socket of {} receive ends has no end {index}",
+            self.receivers()
+        );
+        UdpSocket {
+            bound: self.bound.clone(),
+            end: index,
+        }
     }
 
     /// Gives the socket the only peer it talks to from now on: it receives from nobody else,
@@ -113,10 +134,15 @@ impl UdpSocket {
         if let Some(error) = shared.take_error() {
             return Poll::Ready(Err(error));
         }
-        match shared.end(self.end).pop(&self.bound.stack.inner.memory, Some(cx.waker())) {
+        match shared
+            .end(self.end)
+            .pop(&self.bound.stack.inner.memory, Some(cx.waker()))
+        {
             Some(datagram) => Poll::Ready(Ok(datagram)),
             // What a router said while the socket was being asked wakes whoever waits.
-            None => shared.take_error().map_or(Poll::Pending, |error| Poll::Ready(Err(error))),
+            None => shared
+                .take_error()
+                .map_or(Poll::Pending, |error| Poll::Ready(Err(error))),
         }
     }
 
@@ -126,7 +152,10 @@ impl UdpSocket {
         if let Some(error) = shared.take_error() {
             return Err(error);
         }
-        shared.end(self.end).pop(&self.bound.stack.inner.memory, None).ok_or(Error::WouldBlock)
+        shared
+            .end(self.end)
+            .pop(&self.bound.stack.inner.memory, None)
+            .ok_or(Error::WouldBlock)
     }
 
     /// The next datagram.
@@ -136,7 +165,12 @@ impl UdpSocket {
 
     /// Appends the datagrams that have arrived to `out`, up to `most` of them, when at least
     /// one has, and gives how many that were.
-    pub fn poll_recv_many(&self, cx: &mut TaskContext<'_>, out: &mut Vec<Datagram>, most: usize) -> Poll<Result<usize>> {
+    pub fn poll_recv_many(
+        &self,
+        cx: &mut TaskContext<'_>,
+        out: &mut Vec<Datagram>,
+        most: usize,
+    ) -> Poll<Result<usize>> {
         let shared = self.shared();
         if let Some(error) = shared.take_error() {
             return Poll::Ready(Err(error));
@@ -144,8 +178,15 @@ impl UdpSocket {
         if most == 0 {
             return Poll::Ready(Ok(0));
         }
-        match shared.end(self.end).pop_many(&self.bound.stack.inner.memory, most, out, Some(cx.waker())) {
-            0 => shared.take_error().map_or(Poll::Pending, |error| Poll::Ready(Err(error))),
+        match shared.end(self.end).pop_many(
+            &self.bound.stack.inner.memory,
+            most,
+            out,
+            Some(cx.waker()),
+        ) {
+            0 => shared
+                .take_error()
+                .map_or(Poll::Pending, |error| Poll::Ready(Err(error))),
             count => Poll::Ready(Ok(count)),
         }
     }
@@ -157,7 +198,10 @@ impl UdpSocket {
         if let Some(error) = shared.take_error() {
             return Err(error);
         }
-        match shared.end(self.end).pop_many(&self.bound.stack.inner.memory, most, out, None) {
+        match shared
+            .end(self.end)
+            .pop_many(&self.bound.stack.inner.memory, most, out, None)
+        {
             0 if most > 0 => Err(Error::WouldBlock),
             count => Ok(count),
         }
@@ -198,7 +242,11 @@ impl UdpSocket {
     /// Sends datagrams, once the send buffer of the socket has room: the first of
     /// `datagrams` and as many of those behind it as there is room for. Gives how many that
     /// were.
-    pub fn poll_send(&self, cx: &mut TaskContext<'_>, datagrams: &[Datagram]) -> Poll<Result<usize>> {
+    pub fn poll_send(
+        &self,
+        cx: &mut TaskContext<'_>,
+        datagrams: &[Datagram],
+    ) -> Poll<Result<usize>> {
         let shared = self.shared();
         if let Some(error) = shared.take_error() {
             return Poll::Ready(Err(error));

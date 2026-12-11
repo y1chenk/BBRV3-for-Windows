@@ -1,4 +1,4 @@
-# WinDivert 資料面與驗證
+# WinDivert 資料面與驗證(ai編輯可能有錯誤歡迎幫我重新測試)
 
 ## 改版前
 
@@ -49,7 +49,7 @@ flowchart LR
 | `benchmarks/Measure-Relay.ps1` 與 `summarize.py` | 雙機 iperf3 良吞吐率、NIC 計數、CPU、relay 指標、重傳、佇列高水位、排程延誤與可選 ETW。TCP 模板與實際 relay 接管都需要證據。 |
 | `benchmarks/latency.py` | TCP 建連與 echo 的應用端延遲分位。 |
 
-在原始碼根目錄可執行以下 smoke 與基準規劃。完整的雙機步驟見 [部署與 A/B 基準](../README.zh-TW.md)。
+在原始碼根目錄可執行以下 smoke 與基準規劃。完整的雙機步驟見 [部署與 A/B 基準](../README.md)。
 
 ```powershell
 python benchmarks/loopback_goodput.py --flows 1 16 --mib-per-flow 8 --output loopback.json
@@ -63,9 +63,43 @@ pwsh -NoProfile -File benchmarks/Measure-Relay.ps1 -Mode Matrix -OutputDirectory
 - Intel I225-V 的 Generic AF_XDP 佇列生命週期通過，範圍為綁定、配置與回收描述符、等待、關閉。Native 模式在同一介面的 `XskBind` 回傳 `0x80070490`。
 - 7 回合配對的記憶體封包解析及 checksum 中位數從 116.76 降到 77.42 ns/packet，約少 33.7%。單執行緒 cycles 從 401.42 降到 269.03 cycles/packet。前後都處理同一輸入與驗證碼。 [封包微基準原始結果](../benchmarks/results/packet-replay-continuation.json)
 - IPv4 loopback 的 1 流與 16 流皆核對每流 8 MiB 的接收長度及 SHA-256。此項驗證使用本機 TCP 與應用程式雜湊。空白名單 idle 另行量測發行版程序。 [Loopback 結果](../benchmarks/results/loopback-goodput.json) · [Idle 結果](../benchmarks/results/idle-current.json)
+- 本機 Defender 對先前下載的 WinDivert 驅動套件記錄事件 1116／1117。實際 WinDivert 收發與停機排空、Windows Server Core SCM、雙機 CUBIC/BBRv3 與實體鏈路吞吐待驗收。
 
 ## 實機驗收
 
 實機驗收須同時保留系統、NIC、驅動、CPU topology、pacer、RTT、loss 與檔案完整性。先使用同速率與 RTT 的單流和多流，交替量測原生 CUBIC 與有接管證據的 BBRv3，再跨 NIC、NUMA 及 Processor Groups 測 aggregate。使用 ETW 或 NIC/對端封包時間戳比對 PPS、context switches、pacing jitter、重傳及 p50/p95/p99/p99.9。另測連線暴增、拔線、MTU/PMTU、飽和、裝置恢復、驅動錯誤、名單重載、SCM 啟停與同瓶頸公平性。
 
-雙機基準先用 1 GbE，再用 2.5 GbE 測試單流與多流，依序量測無損、延遲及延遲加丟包。記錄接收端的有效吞吐量與發送端 CPU 使用率，用來找出目前 WinDivert 資料面的持續吞吐上限。
+目標矩陣涵蓋 2–256 個邏輯處理器、25–100 Gbps、1–300 ms RTT、0–5% loss。25–100 GbE 為設計定位，尚無實體線速驗收。逐 handle 多筆 overlapped I/O、NIC 硬體 RSS 綁定、共享傳輸 stack、GRO/LRO、主機 XDP steering 與實體鏈路零拷貝仍有實作或驗收缺口。
+
+## P2 Native/Generic XDP 生產 Runtime（2026-12-09）
+
+XDP Queue 所有者與 TCP logical flow 所有者分開。Gateway 使用固定的正規化雙向 Toeplitz 雜湊；LocalHost 使用保留 WAN 來源埠/WFP 埠區間分片。XSK 每個 Queue 仍由唯一 Worker 使用。
+
+```mermaid
+flowchart TD
+    A["Ingress NIC / XSK Queue"] --> B{"Flow owner 在本 Queue？"}
+    B -->|是| C["原 UMEM lease / TCP owner"]
+    B -->|否| D["Owned Bytes + ingress NIC"]
+    D --> E["有界 RX mailbox"]
+    E --> C
+    C --> F{"Egress NIC 在本 Queue？"}
+    F -->|是| G["本地 TX UMEM"]
+    F -->|否| H["Wire-ready Bytes"]
+    H --> I["目的 Queue TX mailbox"]
+    I --> J["目的 Worker TX UMEM"]
+```
+
+- 維持單一 TCP state/BBRv3 owner，不因 NIC RSS indirection 或 affinity drift 搬移狀態；硬體 steering 失效後使用 software dispatch。未支援 live NIC/Queue hotplug。
+- Mailbox 以實際 XSK frame size 及記憶體配額限流，雙方向各自有界；RX 跨 Queue 時不共享 UMEM，TX 由目的 Queue 独佔提交。正常停機分兩階段排空。
+- XSK async notification 與 mailbox event 共同喚醒，WFP 捕獲亦通知。未驗證實體 Native 效能或 idle CPU。 
+- P2 軟體驗收：112 workspace + 234 TCP + 1 BBR oracle 通過，Strict Clippy 0。詳見 [enterprise-xdp-checkpoint.md](enterprise-xdp-checkpoint.md)。
+
+
+
+## P3–P5 Gateway 與 LocalHost（2026-12-09）
+
+- L2 gateway：明確 LAN/WAN pair、全 frame XDP raw bridge；FDB、TCP flow index 及 RTT 以 pair/VID 分隔。QinQ 走透明旁路。L3 gateway：雙向 TCP XDP、未接管 TCP 的 TTL/MTU/ICMP routing、Windows OS ARP/NDP 及非 TCP kernel forwarding；啟動只讀查驗 ForwardingEnabled。L3 未支援非 DF IPv4 fragmentation、完整 extension-header ICMP policy。
+- Gateway / LocalInbound RTT admission 為被動歷史樣本；首次無樣本連線完整 bypass，direct policy 可立即接管。LocalOutbound 仍為獨立保留埠 active probe。取消 probe 不重新送已取消 SYN。
+- LocalHost XDP 執行期失敗時須先 cleanup、join、解除 redirect；只在允許的 policy 下進入 legacy WinDivert。Gateway 不降級，既有 split flow 需要重連。
+- 真實 production Queue + heap-backed MockXsk 四 Ring、雙 virtual NIC / Worker 的 L2/L3 Split-TCP 持續資料流與 loss/reorder/FIN，獨立雙腿 RST 測試；修正 Fill Ring 飽和時 RX lease 未歸還的回收問題。
+- 本輪 359 項測試通過、Strict Clippy 0、release 編譯成功；無新增依賴或豁免。完整軟體／實體未完成邊界及驗收紀錄見 [enterprise-xdp-checkpoint.md](enterprise-xdp-checkpoint.md)。

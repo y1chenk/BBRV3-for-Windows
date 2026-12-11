@@ -1,5 +1,6 @@
 use super::{api::RingInfo, invalid};
 use std::{
+    ffi::c_void,
     io,
     marker::PhantomData,
     mem::{align_of, size_of},
@@ -26,6 +27,10 @@ pub(super) struct Ring<T: Copy> {
     size: u32,
     marker: PhantomData<T>,
 }
+// SAFETY: Shared ring memory mapped by `xdp.sys` is thread-safe when accessed
+// exclusively by the owning queue worker.
+unsafe impl<T: Copy> Send for Ring<T> {}
+
 impl<T: Copy> Ring<T> {
     pub fn map(info: RingInfo, expected: u32) -> io::Result<Self> {
         let n = info.count;
@@ -42,7 +47,7 @@ impl<T: Copy> Ring<T> {
         let written = unsafe {
             VirtualQuery(
                 info.base.cast(),
-                &mut region,
+                &raw mut region,
                 size_of::<MEMORY_BASIC_INFORMATION>(),
             )
         };
@@ -78,17 +83,22 @@ impl<T: Copy> Ring<T> {
         }
         for (i, &field) in fields.iter().enumerate() {
             let at = field as usize;
-            if at + 4 > available
-                || !((info.base as usize) + at).is_multiple_of(4)
-                || (at < end && at + 4 > descriptors)
+            let end_field = at.checked_add(size_of::<AtomicU32>());
+            if end_field.is_none_or(|e| e > available)
+                || !((info.base as usize).wrapping_add(at)).is_multiple_of(align_of::<AtomicU32>())
+                || (at < end && at + size_of::<AtomicU32>() > descriptors)
                 || fields[..i].contains(&field)
             {
                 return Err(invalid("invalid shared ring index"));
             }
         }
-        // All pointers are within the committed driver mapping and properly aligned.
+        // SAFETY: `VirtualQuery` verified that `info.base..info.base + available` is
+        // committed read-write memory, `at + size_of::<AtomicU32>() <= available`,
+        // `info.base + at` is 4-byte aligned (`align_of::<AtomicU32>()`), and the three
+        // shared counter slots are pairwise disjoint and non-overlapping with descriptors.
+        let base_void = info.base.cast::<c_void>();
         let index = |at: u32| unsafe {
-            NonNull::new_unchecked(info.base.add(at as usize).cast::<AtomicU32>())
+            NonNull::new_unchecked(base_void.byte_add(at as usize).cast::<AtomicU32>())
         };
         Ok(Self {
             producer: index(info.producer),
@@ -100,6 +110,16 @@ impl<T: Copy> Ring<T> {
             marker: PhantomData,
         })
     }
+    #[inline]
+    pub const fn capacity(&self) -> u32 {
+        self.size
+    }
+    #[allow(dead_code)]
+    #[inline]
+    pub const fn stride(&self) -> usize {
+        self.stride
+    }
+    #[inline]
     pub fn read_flags(&self) -> u32 {
         unsafe { self.flags.as_ref() }.load(Acquire)
     }
@@ -112,6 +132,10 @@ impl<T: Copy> Ring<T> {
         }
         Ok((p, c, used))
     }
+    #[inline]
+    pub fn used_slots(&self) -> u32 {
+        self.occupancy().map_or(0, |(_, _, u)| u)
+    }
     pub fn readable(&self, limit: usize) -> io::Result<(u32, usize)> {
         let (_, c, n) = self.occupancy()?;
         Ok((c, limit.min(n as usize)))
@@ -120,24 +144,56 @@ impl<T: Copy> Ring<T> {
         let (p, _, n) = self.occupancy()?;
         Ok((p, limit.min((self.size - n) as usize)))
     }
-    fn slot(&self, index: u32) -> *mut T {
+    #[inline]
+    const fn slot_bytes(&self, index: u32) -> *mut u8 {
         unsafe {
             self.data
                 .as_ptr()
                 .add((index & (self.size - 1)) as usize * self.stride)
-                .cast()
         }
     }
+    #[inline]
     pub fn read(&self, index: u32) -> T {
-        unsafe { ptr::read_volatile(self.slot(index)) }
+        unsafe { ptr::read_volatile(self.slot_bytes(index).cast::<T>()) }
     }
+    #[inline]
     pub fn write(&mut self, index: u32, value: T) {
-        unsafe { ptr::write_volatile(self.slot(index), value) }
+        unsafe { ptr::write_volatile(self.slot_bytes(index).cast::<T>(), value) }
     }
-    pub fn consume(&mut self, from: u32, n: usize) {
-        unsafe { self.consumer.as_ref() }.store(from.wrapping_add(n as u32), Release)
+    #[inline]
+    pub fn read_extension<E: Copy>(&self, index: u32, ext_offset: u16) -> Option<E> {
+        let off = usize::from(ext_offset);
+        if off < size_of::<T>() || off.checked_add(size_of::<E>())? > self.stride {
+            return None;
+        }
+        Some(unsafe { ptr::read_unaligned(self.slot_bytes(index).add(off).cast::<E>()) })
     }
-    pub fn publish(&mut self, from: u32, n: usize) {
-        unsafe { self.producer.as_ref() }.store(from.wrapping_add(n as u32), Release)
+    #[inline]
+    pub fn write_extension<E: Copy>(&mut self, index: u32, ext_offset: u16, value: E) -> bool {
+        let off = usize::from(ext_offset);
+        let Some(end) = off.checked_add(size_of::<E>()) else {
+            return false;
+        };
+        if off < size_of::<T>() || end > self.stride {
+            return false;
+        }
+        unsafe { ptr::write_unaligned(self.slot_bytes(index).add(off).cast::<E>(), value) };
+        true
+    }
+    #[inline]
+    pub fn consume(&mut self, from: u32, count: u32) -> io::Result<()> {
+        if count > self.size {
+            return Err(invalid("ring count exceeds capacity"));
+        }
+        unsafe { self.consumer.as_ref() }.store(from.wrapping_add(count), Release);
+        Ok(())
+    }
+    #[inline]
+    pub fn publish(&mut self, from: u32, count: u32) -> io::Result<()> {
+        if count > self.size {
+            return Err(invalid("ring count exceeds capacity"));
+        }
+        unsafe { self.producer.as_ref() }.store(from.wrapping_add(count), Release);
+        Ok(())
     }
 }

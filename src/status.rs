@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-pub(crate) fn query(addr: SocketAddr) -> io::Result<serde_json::Value> {
+pub fn query(addr: SocketAddr) -> io::Result<serde_json::Value> {
     if !addr.ip().is_loopback() || addr.port() == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

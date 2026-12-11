@@ -1,28 +1,114 @@
-# Add IPv4 or IPv6 addresses of remote TCP peers, e.g. ["192.0.2.10", "2001:db8::10"].
-# An empty allowlist selects no traffic.
+# BBRV3-for-Windows Enterprise XDP Configuration Example
+#
+# Deployment Modes:
+#   - local_host: Transparent Windows host acceleration (Outbound + Inbound)
+#                 using Native XDP on WAN and Minimal WFP on host tcpip.sys.
+#   - gateway:    100% Pure Native XDP standalone gateway (L3 Router or L2 Bridge),
+#                 zero WFP / zero WinDivert overhead.
+
 target_ips = []
+direct_takeover_ips = []
+
+# Admin-controlled latency gate:
+#   - gate_mode = "rtt_gated" with rtt_gate_ms > 0: probe WAN SYN and accelerate only if RTT > rtt_gate_ms
+#   - gate_mode = "direct" or rtt_gate_ms = 0: immediate takeover for all configured targets
+gate_mode = "rtt_gated"
 rtt_gate_ms = 50
 probe_timeout_ms = 1000
-max_flows = 64
-# Process-wide TCP buffer budget, divided across workers.
-buffer_limit_mib = 256
-# Maximum combined buffer lease for both legs of one flow.
+
+# Admission limits (scale to host RAM, hardware NIC queues, and tuple budget)
+max_flows = 4096
+buffer_limit_mib = 1024
 per_flow_limit_mib = 128
 
+[backend]
+# Explicit backend selection: "auto" | "native_xdp" | "generic_xdp" | "windivert" | "hybrid"
+kind = "auto"
+# "local_host" | "gateway"
+mode = "local_host"
+# "fail_closed" | "allow_generic_xdp" | "allow_windivert"
+# Note: explicit kind = "native_xdp" strictly enforces fallback_policy = "fail_closed".
+fallback_policy = "fail_closed"
+# Reserved WAN source port block isolated from Windows ephemeral range (49152..=65535)
+wire_port_start = 40960
+wire_port_end = 49151
+max_wfp_handles_per_numa = 4
+
+[inbound]
+# Accelerate external clients connecting into Windows Server listening ports
+enabled = false
+ports = []
+gate_mode = "direct"
+allowed_client_prefixes = []
+direct_client_prefixes = []
+bypass_client_prefixes = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+[gateway]
+# Standalone gateway topology: "l3_router" | "l2_bridge"
+topology = "l3_router"
+lan_interfaces = []
+wan_interfaces = []
+accelerated_prefixes = []
+direct_takeover_prefixes = []
+# "kernel_pass" (XDP_PASS to Windows Kernel Forwarding/Bridge) | "xdp_l2_bridge"
+unselected_forwarding = "kernel_pass"
+preserve_vlan_tags = true
+routes = []
+
+[nics]
+allowlist = []
+denylist = []
+queue_ids = []
+# "toeplitz_port_steering" | "symmetric_hash" | "shard_pinned"
+rss_strategy = "toeplitz_port_steering"
+vlans = []
+
+[numa]
+# "nic_local" | "explicit" | "round_robin"
+placement = "nic_local"
+nodes = []
+cpu_affinity = []
+dedicated_polling_cores = false
+prefer_physical_cores = true
+rx_tx_split = false
+
+[xdp]
+# "auto" (prefers eBPF -> XSKMAP -> per-queue) | "ebpf_xsk_map" | "xsk_map_program" | "per_queue_rule"
+redirect_mechanism = "auto"
+umem_frames_per_queue = 8192
+max_umem_frames_per_flow = 128
+# 0 = auto-derive from interface MTU (supports 9000B+ Jumbo frames)
+frame_size = 0
+headroom = 128
+rx_ring_size = 2048
+tx_ring_size = 2048
+fill_ring_size = 4096
+completion_ring_size = 2048
+batch_packets = 64
+umem_spill_threshold_pct = 25
+# "auto" | "required" | "disabled"
+large_pages = "auto"
+tx_checksum_offload = "auto"
+rx_checksum_offload = "auto"
+hw_timestamps = "auto"
+# "adaptive" | "busy_poll" | "event_driven"
+poll_mode = "adaptive"
+
 [runtime]
-# 0 selects one worker per physical core up to max_flows and 256.
 workers = 0
 pin_cores = true
-# Maximum packet count per WinDivert operation (1 through 255).
-batch_packets = 32
+batch_packets = 64
 capture_pool_slots = 3
-queue_batches = 16
-# Process-wide packet arena budget, divided across workers.
-io_limit_mib = 128
+queue_batches = 32
+io_limit_mib = 512
 
 [pacer]
-# Upper bound for adaptive spinning near a pacing deadline. 0 only waits.
 spin_window_us = 40
+mode = "adaptive"
+quantum_bytes = 0
+hw_pacing = "auto"
 
 [telemetry]
 listen = "127.0.0.1:9090"
+sample_interval_ms = 100
+detailed_queues = true

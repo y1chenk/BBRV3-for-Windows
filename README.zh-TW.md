@@ -4,107 +4,112 @@
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-orange) ![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
-Windows 原生 TCP 沒內建 BBRv3，跑高延遲跨國流量常吃不滿頻寬。這專案用 Rust 2024 寫了個 user-mode (Ring 3) 的 selective Split TCP proxy，用 WinDivert 在 Ring 0 攔截指定 IPv4/IPv6 的外送 SYN，握手測出高 RTT 就接管並套上 Google BBRv3 (`bbr-v3-2026-09-16-01`)，遠端服務不用改任何東西。
+Windows 原生 TCP 到現在都還沒內建 BBRv3，平常連跨國伺服器、海外 VPS 或高延遲容易掉包的線路時，傳統演算法只要掉幾個封包就把視窗縮死，頻寬常常吃不滿。
 
-* **目前狀態**：`v0.1.1` dev preview。本機 benchmark 跟 C 差分測試都過了，但**我沒錢買雙機實體環境**，還沒上真機跑過跨網壓測。手邊有兩台 Windows Server 或高延遲線路的大佬歡迎直接抓去測，有 issue 直接開。
-* **核心架構**：TCP stack、pacing、BBRv3 狀態機全在 Ring 3 (`bbr3-edge-relay.exe`)；封包擷取與重注入走官方簽章的 `WinDivert64.sys` (WFP)。細節看 [docs/data-plane.md](docs/data-plane.md)。
+這個專案是用 **Rust (Edition 2024)** 寫的本機透明 Split-TCP 加速器，支援 **XDP + MinimalWFP 混合模式** 以及 **WinDivert 相容模式**。不用改遠端伺服器，也不用幫每個軟體掛 SOCKS/HTTP 代理，就能把這台 Windows 送往外網的 TCP 連線換成 **Google BBRv3 (`bbr-v3-2026-09-16-01`)** 來發包。
 
-## Todo / 還沒做的東西
+* **目前狀態**：`v0.1.1` 預覽版。本機測試、Google BBRv3 C 原始碼差分測試、以及消費級網卡（如 Intel I225-V）上的 `HybridGenericXDP+MinimalWFP` 與 `WinDivert` 都已經實測跑通；不過手邊沒有 25–100 GbE 企業級雙機實體環境，Native XDP 線速壓測還沒跑完。手邊有雙機或高延遲線路的朋友歡迎直接抓去測，遇到問題開 Issue 就好。
+* **核心元件**：原生 Direct2D 圖形介面（`bbr3-gui.exe`）、背景 Windows 服務與資料平面（`bbr3-edge-relay.exe`）、UAC 提權小幫手（`bbr3-helper.exe`）、安裝工具（`bbr3-setup.exe`）。
 
-- [ ] Gateway 轉發模式（目前只能跑 `local_host`）
-- [ ] 真機雙機高延遲環境壓測（徵求好心人幫忙跑）
-- [ ] ICMPv6 Packet Too Big 與實體 IPv6 路徑 MTU 驗證
+---
 
-## Quick Start
+## 三步驟快速上手
 
-### 1. Build & Deploy
+一般使用者不用自己編譯，照下面三步就能直接跑起來：
 
-需要 Stable Rust（測過 `1.100.0`）、VS C++ Build Tools 和 Windows SDK。開 **x64 Native Tools Command Prompt** 編譯：
+### 1. 下載壓縮檔
+到 [Releases](https://github.com/y1chenk/BBRV3-for-Windows/releases) 下載最新版的 `bbr3-edge-relay-v0.1.1-windows-x64.zip`，解壓縮到一個固定資料夾（例如 `C:\BBR3`）。
 
-```powershell
-rustup target add x86_64-pc-windows-msvc
-cargo build --release --locked --target x86_64-pc-windows-msvc
-cargo test --locked --all-targets --target x86_64-pc-windows-msvc
-```
+### 2. 放進驅動程式
+我們不打包來源不明的本機驅動檔案，請從官方上游下載：
 
-編完拿 `target/x86_64-pc-windows-msvc/release/bbr3-edge-relay.exe`、`config.example.toml`，再去 [WinDivert 2.2.2](https://github.com/basil00/WinDivert/releases/tag/v2.2.2) 抓官方簽章的 `WinDivert64.sys` 放同個資料夾，用 Administrator 跑。
+* **必備**：去 [WinDivert 2.2.2 官方 Release](https://github.com/basil00/WinDivert/releases/tag/v2.2.2) 下載官方數位簽章的 **`WinDivert64.sys`**，直接放進跟 `bbr3-gui.exe` 同一個資料夾。（無論走 WinDivert 模式，或本機 XDP 混合模式攔截本機程式封包，都會用到它。）
+* **選配（想開 XDP 資料平面）**：安裝微軟官方的 [XDP for Windows (`xdp.sys`)](https://github.com/microsoft/xdp-for-windows/releases)。沒裝也沒關係，預設 `Auto` 模式會自動降級用 WinDivert 跑。
 
-### 2. 跑起來 & 動態加 IP
+### 3. 打開 GUI 開始加速
+雙擊執行 **`bbr3-gui.exe`**：
+1. 第一次打開會跳一次 UAC 權限視窗，按「是」之後，GUI 會自動把背景 Windows 服務裝好並啟動。
+2. 在總覽下方點一下 **「● 全自動 TCP BBRv3：開啟」**，之後連往公網（WAN）的跨國 TCP 流量就會自動開始走 BBRv3。
 
-先用空白名單啟動，確認能正常起停跟吐 metrics（`Ctrl+C` 會觸發 drain）：
+---
 
-```powershell
-Copy-Item .\config.example.toml .\config.toml
-.\bbr3-edge-relay.exe run --config .\config.toml
-```
+## GUI 介面使用說明
 
-另開一個 PowerShell 視窗加目標 IP（以下 IP 為範例）：
+`bbr3-gui.exe` 是純原生 Win32 + Direct2D 介面，沒有塞 Electron 或瀏覽器核心，平常大概佔 20–30 MB 記憶體，縮到右下角系統匣還會自動釋放繪圖資源休眠。
 
-```powershell
-.\bbr3-edge-relay.exe status --config .\config.toml
-.\bbr3-edge-relay.exe add-ip 192.0.2.20 --config .\config.toml
-.\bbr3-edge-relay.exe add-ip 2001:db8::20 --config .\config.toml
-Invoke-RestMethod http://127.0.0.1:9090/metrics | ConvertTo-Json -Depth 5
-.\bbr3-edge-relay.exe remove-ip 192.0.2.20 --config .\config.toml
-```
+* **單一視窗 & 自動顧服務**：重複雙擊只會把原本的視窗叫出來，不會開一堆分身；每次開啟 GUI 若偵測到背景服務沒跑或有新版更新，會自動幫你啟動／套用。
+* **後端引擎一鍵切換（`Auto` / `XDP` / `WinDivert`）**：總覽頂部可以隨時切換引擎，右側「服務資訊」會顯示目前實際跑在哪一個資料平面（例如 `BBRv3 (HybridGenericXDP+MinimalWFP)` 或 `BBRv3 (WinDivert)`）。
+* **全自動模式 & 自訂加速規則**：
+  * **全自動 TCP BBRv3**：自動接管所有連往公網的單播 TCP，自動略過本機 `127.0.0.1`、區網（RFC1918）與保留網段，並在總覽清單顯示一條 `AUTO` 即時吞吐量摘要。
+  * **+ 新增加速規則**：點擊會跳出設定視窗，可以針對特定 **IP、CIDR 網段或網域**（如 `example.com`）、指定連接埠或範圍（`443`、`8000-8100`、`*`）、方向與個別 RTT 門檻建立規則（明確規則優先順序高於 `AUTO`）。
+* **點擊「活躍連線」查看即時 BBRv3 IP 清單**：總覽上方的 **「活躍連線（查看 ↗）」** 卡片可以直接點下去，會彈出獨立視窗列出目前每一條正在走 BBRv3 的 `遠端 IP:Port`、`本機 IP:Port`、命中規則（或 `AUTO`）、BBRv3 狀態、RTT、TX/RX 速率與 CWND，方便直接確認流量到底有沒有進 BBRv3。
+* **參數設定即時改**：左側「參數設定」可直接切換效能設定檔（節能／平衡／高效能／極限效能），也能直接點選欄位修改數值再按 **「套用設定」**。
+  > **小提示**：預設是 `gate_mode = "rtt_gated"`、`rtt_gate_ms = 50`，只會接管 RTT > 50 ms 的跨國連線（台灣連台灣本來就夠快，沒必要多過一層）。如果你測試時想連本機低延遲連線也強制進 BBRv3，直接在「參數設定」把 `gate_mode` 切換成 `direct` 按套用即可，不用重啟服務立刻生效。
+* **日誌 & 匯出診斷包**：左側「日誌」點「匯出診斷包」會跳出另存新檔視窗，把目前系統狀態、指標與近期日誌打包成 JSON（已自動遮罩敏感 token），回報 Bug 時附上去最快定位問題。
 
-* `target_ips` 每秒 hot-reload 一次，改其他參數才需要重啟。CLI 改設定有加 file lock，會先寫暫存檔再 atomic replace。
-* 執行中 `add-ip` 如果有部分 worker 開 handle 失敗，那些 port range 會先 fallback 回 Windows 原生 TCP，背景繼續重試。
+---
 
-## GUI / CLI / Windows Service
+## 一點技術原理解說
 
-雙擊 `bbr3-edge-relay.exe` 或加 `--gui` 會開原生介面（Win11 24H2 / Server 2025 靠內嵌 manifest 不會多跳一個黑框出來）。
-
-```powershell
-# 探測網卡跟後端能力
-.\bbr3-edge-relay.exe probe --json | ConvertFrom-Json
-.\bbr3-edge-relay.exe probe --check-xdp --json | ConvertFrom-Json
-
-# 裝成 Windows Service（假設放在 C:\BBR3）
-& C:\BBR3\bbr3-edge-relay.exe service install --config C:\BBR3\config.toml --json
-& C:\BBR3\bbr3-edge-relay.exe service start --json
-& C:\BBR3\bbr3-edge-relay.exe service stop --json
-& C:\BBR3\bbr3-edge-relay.exe service uninstall --json
-```
-
-習慣寫 PS 腳本的可以直接載 [scripts/Bbr3Relay.psm1](scripts/Bbr3Relay.psm1)，只是把 JSON CLI 包成物件而已：
-
-```powershell
-Import-Module .\scripts\Bbr3Relay.psm1
-$exe = 'C:\BBR3\bbr3-edge-relay.exe'
-Get-Bbr3NicCapability -ExePath $exe
-Get-Bbr3Metrics -ExePath $exe -Endpoint 127.0.0.1:9090
-```
-
-## 封包怎麼走
+### 封包是怎麼走的？
 
 ```mermaid
 flowchart TD
-    A["本機程式發起 TCP 連線"] --> W{"WFP 遠端 IP 命中？"}
-    W -->|否| N["Windows 原生 TCP"]
-    W -->|是| S{"合格的新 SYN？"}
-    S -->|否| P["按原方向重注入"]
-    S -->|是| G["保留原始 SYN，以獨立來源埠探測"]
-    G -->|低 RTT、拒絕或逾時| P
-    G -->|RTT 高於門檻| L["本機 TCP 終點"]
-    L <-->|位元組流與背壓| B["WAN TCP 發送端與 BBRv3"]
-    B <-->|IPv4 或 IPv6 TCP| R["原始遠端服務"]
-    B --> M["127.0.0.1 指標"]
+    A["本機程式發起外送 TCP SYN"] --> B{"命中加速規則或全自動 WAN?"}
+    B -->|否| N["直接走 Windows 原生 TCP"]
+    B -->|是| P["扣住原始 SYN，改從保留埠池送出探測 SYN 測真實 RTT"]
+    P -->|RTT 低於門檻 / 拒絕 / 逾時| R["RST 探測連線，將原 SYN 放回 Windows 原生 TCP"]
+    P -->|RTT 高於門檻 或 direct 模式| L["User-mode 本機 TCP 終點回應原程式"]
+    L <-->|帶背壓的 Byte Stream| W["WAN 端 TCP 發送端（Google BBRv3 + 微秒級 Pacer）"]
+    W <-->|IPv4 / IPv6 TCP| S["遠端伺服器（無需任何修改）"]
 ```
 
-* **篩選與 Bypass**：每個 worker 對每個目標 IP 開獨立的 `NETWORK` handle，切分不重疊的 local port range。UDP、loopback、inbound 連線、帶 IPv6 extension headers，或帶有 TFO / MPTCP / TCP-AO / MD5 選項的 SYN 全部直接原方向 re-inject 放行。IPv6 不吃帶 scope ID 的位址，也排除 `::1`、link-local 跟 IPv4-mapped。
-* **Probe 握手決策**：攔到外送 SYN 先扣住，另外挑一個 local port 送 probe SYN，用 QPC 算發送到收到 SYN-ACK 的時間：
-  * **RTT ≤ 50 ms（預設）**：直接 RST 掉 probe 連線，把原始 SYN 還給 Windows 原生 stack（低延遲連線首次建立會多這一次 probe RTT 延遲）。Probe 被拒或 timeout 也一樣放行。
-  * **RTT > 50 ms（預設）**：直接拿這條握好的 WAN 連線來用，本機端由內建的 user-mode TCP stack 偽裝遠端 IP 回應原始 SYN，中間用帶 backpressure 的 byte stream 橋接。
-* **Split TCP 行為**：接管後是兩條獨立的 TCP 連線，各自管 seq、window、SACK、FIN/RST 跟 `TIME_WAIT`（走完 `TIME_WAIT` 才釋放 port）。BBRv3 只管這台機器往 WAN 丟的 **Upload** 流量，下載還是看對端。
-* **清理與逾時**：`remove-ip` 後舊連線繼續跑直到結束；正常關閉會放行還在 probe 的 SYN 並 RST 掉已接管連線；30 分鐘沒封包直接回收 flow，WAN 端 unacked data 超過 120 秒 user timeout 斷線。
+1. **為什麼不用改任何應用程式？靠本機 Split-TCP**
+   當本機程式發起一條新的外網 TCP 連線（`SYN`）時，程式會先暫時扣住這顆 `SYN`，改從保留來源埠區段（預設 `40960..49151`）送出一顆探測 `SYN`，並用 Windows 高精度計時器（QPC）量出收到 `SYN-ACK` 的真實握手延遲：
+   * **低延遲（預設 RTT ≤ 50 ms）**：代表本來就很近、不需要繞路，直接把探測連線 `RST` 掉，把原本的 `SYN` 原封不動交還給 Windows 原生 TCP。
+   * **高延遲（RTT > 50 ms，或設成 `direct`）**：直接沿用剛握好手的這條 WAN 連線；本機側由內建的 User-mode TCP Stack 回應原本的應用程式，中間用帶背壓（Backpressure）的記憶體通道串接。外網發送端全部交給對齊 Google `bbr-v3-2026-09-16-01`（commit `6748597`）的 BBRv3 狀態機（Startup / Drain / ProbeBW 四相 / ProbeRTT）搭配 Waitable Timer + Adaptive Spin Pacer 精準控速。
+2. **XDP 混合模式跟 WinDivert 差在哪？**
+   * **WinDivert 模式**：進出封包都透過 Windows WFP 核心過濾層處理，環境相容性最高，只要放好 `WinDivert64.sys` 就能用。
+   * **XDP 混合模式（`HybridGenericXDP / HybridNativeXDP + MinimalWFP`）**：只用最小範圍的 WFP 接住本機程式剛送出的外送封包，真正跟外網網卡溝通的 L2 收發改走微軟 **AF_XDP (`XSK` + `UMEM` + 多佇列 `XSKMAP`)**，大幅減少傳統核心堆疊拷貝。另外也支援雙網卡純 XDP Gateway（L2 透明橋接 / L3 路由）模式，細部架構請看 [docs/data-plane.md](docs/data-plane.md)。
+3. **關於上傳與下載的誠實提醒**
+   TCP 壅塞控制是由**發送端**決定的。本機跑 BBRv3 改善的是**這台 Windows 往外發送資料（上傳、或是當伺服器回傳資料給外部連線）**在高延遲／微掉包下的頻寬利用率與抗抖動能力；如果你只是單純從海外伺服器下載大檔，下載速度上限還是取決於遠端伺服器用什麼演算法發包給你。
 
-## BBRv3 控制器與記憶體預算
+---
 
-對齊 Google `bbr-v3-2026-09-16-01` (commit `6748597`) 的 C 原始碼邏輯（`vendor/bbr` + `src/engine/bbrv3.rs`），底層資料面用 `tcpip` 的 ACK/SACK scoreboard、RACK/TLP 與 PRR。
+## 從原始碼編譯 & CLI / 服務指令
 
-* **Gain 與狀態機**：Startup pacing gain `710/256`，Drain `0.5`。ProbeBW 分 `DOWN` (`232/256`)、`CRUISE` (`1`)、`REFILL` (`1`)、`UP` (`1.25`) 四相。RTprop window 10 秒，ProbeRTT 每 5 秒檢查一次，降到 `0.5 BDP`（最少 4 packets）停留至少 200 ms + 1 round。
-* **丟包與 ECN**：跟隨上游最新的 8-bit 定點 2% loss 判定邏輯（遙測的 `loss_rate` 另外用 `1/16` EMA 算，不影響控制決策）。上游這版拿掉了獨立 ECN 路徑，所以 Split TCP 會關掉 ECN 協商，`ecn_alpha` 固定回傳 `null`。
-* **Pacing**：Worker 各自用 Windows waitable timer + queue event 排程，接近 deadline 時做 adaptive spin（預設上限 40 µs）。
-* **Metrics (`GET http://127.0.0.1:9090/metrics`)**：無鎖原子讀取 JSON，吐 `btl_bw_bps`、`rtprop_us`、`handshake_rtt_us`、`pacing_rate_bps`、`throughput_bps`（250 ms 窗口，超過 1 秒沒新樣本歸 `0`）、`acked_payload_bytes`、`loss_rate`、`bbr_state`、`probe_bw_phase`、`cwnd_packets`、`inflight_hi_packets`。
-* **Buffer 上限**：預設 `buffer_limit_mib=256`、`max_flows=64`、`per_flow_limit_mib=128`（另加 `io_limit_mib` 管封包 arena）。單向 BDP 估算公式：`頻寬(bps) × RTT(s) ÷ 8`（例如 2.5 Gbps / 100 ms 單流就需要 ~31.25 MB，高頻寬高延遲場景記得調高 `per_flow_limit_mib`）。
+想自己編譯的話，準備好 **Rust Stable（Edition 2024，測過 `1.100.0`）**、**VS C++ Build Tools** 與 **Windows SDK**，開啟 **x64 Native Tools Command Prompt** 或 PowerShell：
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+
+# 編譯並打包 Release 執行檔（產出在 release-assets\）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-ReleasePackage.ps1
+
+# 執行單元與整合測試
+cargo test -p bbr3-ipc -p bbr3-edge-relay -p bbr3-helper -p bbr3-gui -p bbr3-setup --all-targets --target x86_64-pc-windows-msvc
+```
+
+習慣用命令列或 Windows Server Core（無 GUI 環境）也可以直接操作 CLI 或安裝工具：
+
+```powershell
+# 安裝為 Windows 自動啟動服務（Server Core 可加 --headless 略過 GUI）
+.\bbr3-setup.exe install --target-dir C:\BBR3
+
+# 探測網卡與 XDP / WinDivert 能力
+.\bbr3-edge-relay.exe probe --check-xdp --json | ConvertFrom-Json
+
+# 查詢背景服務即時狀態與 Prometheus/JSON 指標
+.\bbr3-edge-relay.exe status --config C:\BBR3\config.toml
+Invoke-RestMethod http://127.0.0.1:9090/metrics | ConvertTo-Json -Depth 5
+
+# 手動控制 Windows 服務
+.\bbr3-edge-relay.exe service start --json
+.\bbr3-edge-relay.exe service stop --json
+```
+
+更多進階設定與技術文件：
+* 資料平面與 XDP 架構：[docs/data-plane.md](docs/data-plane.md)
+* 設定檔完整參考：[docs/configuration-reference.md](docs/configuration-reference.md)
+* 本機 Named Pipe IPC 安全與協定：[docs/ipc-protocol.md](docs/ipc-protocol.md)
+* PowerShell 封裝模組：[scripts/Bbr3Relay.psm1](scripts/Bbr3Relay.psm1)

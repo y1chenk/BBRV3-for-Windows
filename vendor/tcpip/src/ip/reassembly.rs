@@ -126,7 +126,11 @@ struct Waiting {
 
 /// The value of the ECN field of a fragment, from its IP header on.
 fn ecn_of(packet: &[u8]) -> u8 {
-    if packet[0] >> 4 == 6 { (packet[1] >> 4) & 3 } else { packet[1] & 3 }
+    if packet[0] >> 4 == 6 {
+        (packet[1] >> 4) & 3
+    } else {
+        packet[1] & 3
+    }
 }
 
 /// The bits of [`Waiting::ecn`]: a fragment that is not ECN-capable, and one that a router
@@ -147,7 +151,12 @@ pub(crate) struct Reassembly {
 
 impl Reassembly {
     pub fn new(key: HashKey) -> Reassembly {
-        Reassembly { waiting: HashMap::with_hasher(key), deadlines: [VecDeque::new(), VecDeque::new()], memory: 0, begun: 0 }
+        Reassembly {
+            waiting: HashMap::with_hasher(key),
+            deadlines: [VecDeque::new(), VecDeque::new()],
+            memory: 0,
+            begun: 0,
+        }
     }
 
     /// How much memory the fragments that wait hold.
@@ -186,15 +195,22 @@ impl Reassembly {
     /// The packet that began to wait first, of those that still wait.
     fn oldest(&mut self) -> Option<Key> {
         loop {
-            let front = |queue: &VecDeque<(Instant, u64, Key)>| queue.front().map(|(_, order, _)| *order);
+            let front =
+                |queue: &VecDeque<(Instant, u64, Key)>| queue.front().map(|(_, order, _)| *order);
             let which = match (front(&self.deadlines[0]), front(&self.deadlines[1])) {
                 (Some(v4), Some(v6)) => usize::from(v6 < v4),
                 (Some(_), None) => 0,
                 (None, Some(_)) => 1,
                 (None, None) => return None,
             };
-            let (_, order, key) = *self.deadlines[which].front().expect("the queue has a front");
-            if self.waiting.get(&key).is_some_and(|waiting| waiting.order == order) {
+            let (_, order, key) = *self.deadlines[which]
+                .front()
+                .expect("the queue has a front");
+            if self
+                .waiting
+                .get(&key)
+                .is_some_and(|waiting| waiting.order == order)
+            {
                 return Some(key);
             }
             self.deadlines[which].pop_front();
@@ -202,7 +218,13 @@ impl Reassembly {
     }
 
     /// Takes a fragment at `now`.
-    pub fn add(&mut self, counted: &Memory, now: Instant, key: Key, fragment: Fragment<'_>) -> Outcome {
+    pub fn add(
+        &mut self,
+        counted: &Memory,
+        now: Instant,
+        key: Key,
+        fragment: Fragment<'_>,
+    ) -> Outcome {
         let end = fragment.offset + fragment.payload.len();
         let v6 = key.dst.is_ipv6();
         // The length field of an IPv6 packet does not count its fixed header.
@@ -237,15 +259,27 @@ impl Reassembly {
             return Outcome::Dropped(DropReason::Reassembly);
         }
         // Where the fragment goes among those that have arrived.
-        let at = waiting.pieces.partition_point(|piece| piece.start < fragment.offset);
-        let same = waiting.pieces.get(at).is_some_and(|piece| piece.start == fragment.offset && piece.data.len() == fragment.payload.len());
+        let at = waiting
+            .pieces
+            .partition_point(|piece| piece.start < fragment.offset);
+        let same = waiting.pieces.get(at).is_some_and(|piece| {
+            piece.start == fragment.offset && piece.data.len() == fragment.payload.len()
+        });
         if same {
             // The network may deliver a fragment twice.
             return Outcome::Dropped(DropReason::Reassembly);
         }
-        let overlaps = at.checked_sub(1).is_some_and(|before| waiting.pieces[before].end() > fragment.offset) || waiting.pieces.get(at).is_some_and(|piece| piece.start < end);
+        let overlaps = at
+            .checked_sub(1)
+            .is_some_and(|before| waiting.pieces[before].end() > fragment.offset)
+            || waiting
+                .pieces
+                .get(at)
+                .is_some_and(|piece| piece.start < end);
         // A fragment behind the last one, or a second last one that ends elsewhere.
-        let beyond = waiting.total.is_some_and(|total| end > total || (!fragment.more && end != total))
+        let beyond = waiting
+            .total
+            .is_some_and(|total| end > total || (!fragment.more && end != total))
             || (!fragment.more && waiting.pieces.last().is_some_and(|last| last.end() > end));
         if overlaps || beyond {
             self.spoil(counted, &key);
@@ -264,17 +298,36 @@ impl Reassembly {
             waiting.arrived = fragment.arrived;
             charge += fragment.head.len() + waiting.quote.len();
         }
-        waiting.pieces.insert(at, Piece { start: fragment.offset, data: Bytes::copy_from_slice(fragment.payload) });
+        waiting.pieces.insert(
+            at,
+            Piece {
+                start: fragment.offset,
+                data: Bytes::copy_from_slice(fragment.payload),
+            },
+        );
         waiting.ecn |= 1 << ecn_of(fragment.packet);
         waiting.memory += charge;
         self.memory += charge;
         counted.charge(charge as u64);
-        let whole = waiting.head.is_some() && waiting.total.is_some_and(|total| waiting.pieces.iter().map(|piece| piece.data.len()).sum::<usize>() == total);
+        let whole = waiting.head.is_some()
+            && waiting.total.is_some_and(|total| {
+                waiting
+                    .pieces
+                    .iter()
+                    .map(|piece| piece.data.len())
+                    .sum::<usize>()
+                    == total
+            });
         if whole {
             let waiting = self.forget(counted, &key).expect("the packet waits");
             // The headers of the first fragment and the payload of all: a packet that would
             // be longer than a packet can be, though no fragment was, is none.
-            let head = waiting.head.as_ref().expect("the first fragment has arrived").len() - if v6 { ipv6::HEADER_LEN } else { 0 };
+            let head = waiting
+                .head
+                .as_ref()
+                .expect("the first fragment has arrived")
+                .len()
+                - if v6 { ipv6::HEADER_LEN } else { 0 };
             let total = waiting.total.expect("the last fragment has arrived");
             // The fragments of a packet left with one ECN field, which routers may have
             // marked: a mark on one is a mark on the packet, and fragments that were not all
@@ -301,13 +354,18 @@ impl Reassembly {
     pub fn next_deadline(&mut self) -> Option<Instant> {
         for which in 0..2 {
             while let Some((_, order, key)) = self.deadlines[which].front().copied() {
-                if self.waiting.get(&key).is_some_and(|waiting| waiting.order == order) {
+                if self
+                    .waiting
+                    .get(&key)
+                    .is_some_and(|waiting| waiting.order == order)
+                {
                     break;
                 }
                 self.deadlines[which].pop_front();
             }
         }
-        let front = |queue: &VecDeque<(Instant, u64, Key)>| queue.front().map(|(deadline, ..)| *deadline);
+        let front =
+            |queue: &VecDeque<(Instant, u64, Key)>| queue.front().map(|(deadline, ..)| *deadline);
         match (front(&self.deadlines[0]), front(&self.deadlines[1])) {
             (Some(v4), Some(v6)) => Some(v4.min(v6)),
             (v4, v6) => v4.or(v6),
@@ -324,13 +382,22 @@ impl Reassembly {
                     break;
                 }
                 self.deadlines[which].pop_front();
-                if self.waiting.get(&key).is_none_or(|waiting| waiting.order != order) {
+                if self
+                    .waiting
+                    .get(&key)
+                    .is_none_or(|waiting| waiting.order != order)
+                {
                     continue;
                 }
                 let waiting = self.forget(counted, &key).expect("the packet waits");
                 given_up += 1;
                 if waiting.answerable && !waiting.quote.is_empty() {
-                    expired.push(Expired { src: key.src, dst: key.dst, quote: waiting.quote, arrived: waiting.arrived });
+                    expired.push(Expired {
+                        src: key.src,
+                        dst: key.dst,
+                        quote: waiting.quote,
+                        arrived: waiting.arrived,
+                    });
                 }
             }
         }
@@ -346,7 +413,11 @@ fn assemble(key: &Key, waiting: Waiting, marked: bool) -> Vec<u8> {
     let total = waiting.total.expect("the last fragment has arrived");
     packet.reserve(total);
     for piece in &waiting.pieces {
-        debug_assert_eq!(packet.len() - head, piece.start, "the pieces follow one another");
+        debug_assert_eq!(
+            packet.len() - head,
+            piece.start,
+            "the pieces follow one another"
+        );
         packet.extend_from_slice(&piece.data);
     }
     if key.dst.is_ipv4() {
@@ -381,11 +452,21 @@ mod tests {
     use crate::wire::ipv4;
 
     fn key(id: u32) -> Key {
-        Key { src: "10.0.0.2".parse().unwrap(), dst: "10.0.0.1".parse().unwrap(), protocol: 17, id }
+        Key {
+            src: "10.0.0.2".parse().unwrap(),
+            dst: "10.0.0.1".parse().unwrap(),
+            protocol: 17,
+            id,
+        }
     }
 
     fn header(total: usize, more: bool, offset: usize) -> Vec<u8> {
-        let mut header = ipv4::Header::new("10.0.0.2".parse().unwrap(), "10.0.0.1".parse().unwrap(), 17, total - ipv4::HEADER_LEN);
+        let mut header = ipv4::Header::new(
+            "10.0.0.2".parse().unwrap(),
+            "10.0.0.1".parse().unwrap(),
+            17,
+            total - ipv4::HEADER_LEN,
+        );
         header.id = 7;
         header.more_fragments = more;
         header.fragment_offset = offset;
@@ -396,11 +477,24 @@ mod tests {
 
     /// The fragment that carries `payload[range]` of a packet with that payload.
     fn piece<'a>(head: &'a [u8], payload: &'a [u8], range: std::ops::Range<usize>) -> Fragment<'a> {
-        Fragment { offset: range.start, more: range.end < payload.len(), head, payload: &payload[range], named_at: 0, next: 0, packet: head, arrived: (1, 0), answerable: true }
+        Fragment {
+            offset: range.start,
+            more: range.end < payload.len(),
+            head,
+            payload: &payload[range],
+            named_at: 0,
+            next: 0,
+            packet: head,
+            arrived: (1, 0),
+            answerable: true,
+        }
     }
 
     fn fresh() -> (Reassembly, Memory) {
-        (Reassembly::new(Keys::new([3; 32]).tables), Memory::new(1 << 30))
+        (
+            Reassembly::new(Keys::new([3; 32]).tables),
+            Memory::new(1 << 30),
+        )
     }
 
     #[test]
@@ -412,18 +506,31 @@ mod tests {
             let ranges = [0..1480, 1480..2960, 2960..3000];
             let now = Instant::from_secs(1);
             for (step, index) in order.into_iter().enumerate() {
-                let outcome = reassembly.add(&memory, now, key(7), piece(&head, &payload, ranges[index].clone()));
+                let outcome = reassembly.add(
+                    &memory,
+                    now,
+                    key(7),
+                    piece(&head, &payload, ranges[index].clone()),
+                );
                 if step < 2 {
                     assert_eq!(outcome, Outcome::Kept);
                     assert_eq!(memory.used(), reassembly.memory() as u64);
                     continue;
                 }
-                let Outcome::Whole(packet) = outcome else { panic!("{outcome:?}") };
+                let Outcome::Whole(packet) = outcome else {
+                    panic!("{outcome:?}")
+                };
                 let read = ipv4::Header::parse(&packet, true).unwrap();
-                assert_eq!((read.total_len, read.is_fragment(), read.id, read.protocol), (3020, false, 7, 17));
+                assert_eq!(
+                    (read.total_len, read.is_fragment(), read.id, read.protocol),
+                    (3020, false, 7, 17)
+                );
                 assert_eq!(&packet[20..], &payload[..]);
             }
-            assert_eq!((reassembly.len(), reassembly.memory(), memory.used()), (0, 0, 0));
+            assert_eq!(
+                (reassembly.len(), reassembly.memory(), memory.used()),
+                (0, 0, 0)
+            );
             assert_eq!(reassembly.next_deadline(), None);
         }
     }
@@ -434,18 +541,39 @@ mod tests {
         let head = header(1500, true, 0);
         let (mut reassembly, memory) = fresh();
         let now = Instant::from_secs(1);
-        assert_eq!(reassembly.add(&memory, now, key(7), piece(&head, &payload, 0..1480)), Outcome::Kept);
-        assert_eq!(reassembly.add(&memory, now, key(7), piece(&head, &payload, 0..1480)), Outcome::Dropped(DropReason::Reassembly));
-        assert!(matches!(reassembly.add(&memory, now, key(7), piece(&head, &payload, 1480..3000)), Outcome::Whole(_)));
+        assert_eq!(
+            reassembly.add(&memory, now, key(7), piece(&head, &payload, 0..1480)),
+            Outcome::Kept
+        );
+        assert_eq!(
+            reassembly.add(&memory, now, key(7), piece(&head, &payload, 0..1480)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
+        assert!(matches!(
+            reassembly.add(&memory, now, key(7), piece(&head, &payload, 1480..3000)),
+            Outcome::Whole(_)
+        ));
         // Another packet: its second fragment reaches into the first.
-        assert_eq!(reassembly.add(&memory, now, key(8), piece(&head, &payload, 0..1480)), Outcome::Kept);
-        assert_eq!(reassembly.add(&memory, now, key(8), piece(&head, &payload, 1472..2960)), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(&memory, now, key(8), piece(&head, &payload, 0..1480)),
+            Outcome::Kept
+        );
+        assert_eq!(
+            reassembly.add(&memory, now, key(8), piece(&head, &payload, 1472..2960)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         assert_eq!((reassembly.len(), reassembly.memory()), (1, PER_PACKET));
         // What still comes of it is dropped, though it would have made the packet whole.
-        assert_eq!(reassembly.add(&memory, now, key(8), piece(&head, &payload, 1480..3000)), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(&memory, now, key(8), piece(&head, &payload, 1480..3000)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         // Its time runs out without a word to its sender.
         let mut expired = Vec::new();
-        assert_eq!(reassembly.expire(&memory, now + TIMEOUT_V4, &mut expired), 1);
+        assert_eq!(
+            reassembly.expire(&memory, now + TIMEOUT_V4, &mut expired),
+            1
+        );
         assert!(expired.is_empty());
         assert_eq!((reassembly.len(), memory.used()), (0, 0));
     }
@@ -457,7 +585,12 @@ mod tests {
         let payload = vec![9u8; 65_512];
         let short = header(1500, false, 64_000);
         let mut long = vec![0u8; 60];
-        let mut first = ipv4::Header::new("10.0.0.2".parse().unwrap(), "10.0.0.1".parse().unwrap(), 17, 1480);
+        let mut first = ipv4::Header::new(
+            "10.0.0.2".parse().unwrap(),
+            "10.0.0.1".parse().unwrap(),
+            17,
+            1480,
+        );
         first.header_len = 60;
         first.total_len = 1540;
         first.more_fragments = true;
@@ -465,10 +598,29 @@ mod tests {
         let (mut reassembly, memory) = fresh();
         let now = Instant::from_secs(1);
         for start in (1480..64_000).step_by(1480) {
-            assert_eq!(reassembly.add(&memory, now, key(7), piece(&short, &payload, start..(start + 1480).min(64_000))), Outcome::Kept);
+            assert_eq!(
+                reassembly.add(
+                    &memory,
+                    now,
+                    key(7),
+                    piece(&short, &payload, start..(start + 1480).min(64_000))
+                ),
+                Outcome::Kept
+            );
         }
-        assert_eq!(reassembly.add(&memory, now, key(7), piece(&short, &payload, 64_000..65_512)), Outcome::Kept);
-        assert_eq!(reassembly.add(&memory, now, key(7), piece(&long, &payload, 0..1480)), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(
+                &memory,
+                now,
+                key(7),
+                piece(&short, &payload, 64_000..65_512)
+            ),
+            Outcome::Kept
+        );
+        assert_eq!(
+            reassembly.add(&memory, now, key(7), piece(&long, &payload, 0..1480)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         assert_eq!((reassembly.len(), memory.used()), (0, 0));
     }
 
@@ -487,16 +639,39 @@ mod tests {
         let (mut reassembly, memory) = fresh();
         let now = Instant::from_secs(1);
         // One of two fragments of an ECN-capable packet was marked on its way.
-        assert_eq!(reassembly.add(&memory, now, key(1), piece(&capable, &payload, 0..1480)), Outcome::Kept);
-        let Outcome::Whole(packet) = reassembly.add(&memory, now, key(1), piece(&marked, &payload, 1480..3000)) else { panic!() };
+        assert_eq!(
+            reassembly.add(&memory, now, key(1), piece(&capable, &payload, 0..1480)),
+            Outcome::Kept
+        );
+        let Outcome::Whole(packet) =
+            reassembly.add(&memory, now, key(1), piece(&marked, &payload, 1480..3000))
+        else {
+            panic!()
+        };
         let read = ipv4::Header::parse(&packet, true).unwrap();
         assert_eq!(read.tos & 3, 3);
         // Fragments of which some are ECN-capable and some are not.
-        assert_eq!(reassembly.add(&memory, now, key(2), piece(&not_capable, &payload, 0..1480)), Outcome::Kept);
-        assert_eq!(reassembly.add(&memory, now, key(2), piece(&marked, &payload, 1480..3000)), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(&memory, now, key(2), piece(&not_capable, &payload, 0..1480)),
+            Outcome::Kept
+        );
+        assert_eq!(
+            reassembly.add(&memory, now, key(2), piece(&marked, &payload, 1480..3000)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         // Fragments that are none of them ECN-capable make a packet that is not.
-        assert_eq!(reassembly.add(&memory, now, key(3), piece(&not_capable, &payload, 0..1480)), Outcome::Kept);
-        let Outcome::Whole(packet) = reassembly.add(&memory, now, key(3), piece(&not_capable, &payload, 1480..3000)) else { panic!() };
+        assert_eq!(
+            reassembly.add(&memory, now, key(3), piece(&not_capable, &payload, 0..1480)),
+            Outcome::Kept
+        );
+        let Outcome::Whole(packet) = reassembly.add(
+            &memory,
+            now,
+            key(3),
+            piece(&not_capable, &payload, 1480..3000),
+        ) else {
+            panic!()
+        };
         assert_eq!(packet[1] & 3, 0);
         assert_eq!(memory.used(), 0);
     }
@@ -508,18 +683,42 @@ mod tests {
         let (mut reassembly, memory) = fresh();
         let now = Instant::from_secs(1);
         // The last fragment says where the packet ends; one behind it cannot be.
-        let last = Fragment { more: false, ..piece(&head, &payload, 1480..2000) };
+        let last = Fragment {
+            more: false,
+            ..piece(&head, &payload, 1480..2000)
+        };
         assert_eq!(reassembly.add(&memory, now, key(1), last), Outcome::Kept);
-        assert_eq!(reassembly.add(&memory, now, key(1), piece(&head, &payload, 2000..3000)), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(&memory, now, key(1), piece(&head, &payload, 2000..3000)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         // A last fragment that ends before one that has arrived.
-        assert_eq!(reassembly.add(&memory, now, key(2), piece(&head, &payload, 2000..3000)), Outcome::Kept);
-        let early = Fragment { more: false, ..piece(&head, &payload, 1000..1500) };
-        assert_eq!(reassembly.add(&memory, now, key(2), early), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(&memory, now, key(2), piece(&head, &payload, 2000..3000)),
+            Outcome::Kept
+        );
+        let early = Fragment {
+            more: false,
+            ..piece(&head, &payload, 1000..1500)
+        };
+        assert_eq!(
+            reassembly.add(&memory, now, key(2), early),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         // A fragment that ends behind the largest packet there is.
-        let far = Fragment { offset: 65_000, ..piece(&head, &payload, 0..1000) };
-        assert_eq!(reassembly.add(&memory, now, key(3), far), Outcome::Dropped(DropReason::Reassembly));
+        let far = Fragment {
+            offset: 65_000,
+            ..piece(&head, &payload, 0..1000)
+        };
+        assert_eq!(
+            reassembly.add(&memory, now, key(3), far),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
         // One without payload.
-        assert_eq!(reassembly.add(&memory, now, key(4), piece(&head, &payload, 8..8)), Outcome::Dropped(DropReason::Reassembly));
+        assert_eq!(
+            reassembly.add(&memory, now, key(4), piece(&head, &payload, 8..8)),
+            Outcome::Dropped(DropReason::Reassembly)
+        );
     }
 
     #[test]
@@ -528,25 +727,54 @@ mod tests {
         let head = header(1500, true, 0);
         let (mut reassembly, memory) = fresh();
         let start = Instant::from_secs(1);
-        assert_eq!(reassembly.add(&memory, start, key(1), piece(&head, &payload, 0..1480)), Outcome::Kept);
+        assert_eq!(
+            reassembly.add(&memory, start, key(1), piece(&head, &payload, 0..1480)),
+            Outcome::Kept
+        );
         let later = start + Duration::from_secs(10);
-        assert_eq!(reassembly.add(&memory, later, key(2), piece(&head, &payload, 1480..2960)), Outcome::Kept);
-        let v6 = Key { src: "fd00::2".parse().unwrap(), dst: "fd00::1".parse().unwrap(), protocol: 0, id: 1 };
+        assert_eq!(
+            reassembly.add(&memory, later, key(2), piece(&head, &payload, 1480..2960)),
+            Outcome::Kept
+        );
+        let v6 = Key {
+            src: "fd00::2".parse().unwrap(),
+            dst: "fd00::1".parse().unwrap(),
+            protocol: 0,
+            id: 1,
+        };
         let head_v6 = vec![0x60u8; 40];
-        assert_eq!(reassembly.add(&memory, later, v6, piece(&head_v6, &payload, 0..1480)), Outcome::Kept);
+        assert_eq!(
+            reassembly.add(&memory, later, v6, piece(&head_v6, &payload, 0..1480)),
+            Outcome::Kept
+        );
         assert_eq!(reassembly.next_deadline(), Some(start + TIMEOUT_V4));
         let mut expired = Vec::new();
         let just_before = Instant::from_nanos((start + TIMEOUT_V4).as_nanos() - 1);
         assert_eq!(reassembly.expire(&memory, just_before, &mut expired), 0);
-        assert_eq!(reassembly.expire(&memory, start + TIMEOUT_V4, &mut expired), 1);
+        assert_eq!(
+            reassembly.expire(&memory, start + TIMEOUT_V4, &mut expired),
+            1
+        );
         assert_eq!(expired.len(), 1, "the one whose first fragment arrived");
-        assert_eq!((expired[0].src, &expired[0].quote[..], expired[0].arrived), (key(1).src, &head[..], (1, 0)));
+        assert_eq!(
+            (expired[0].src, &expired[0].quote[..], expired[0].arrived),
+            (key(1).src, &head[..], (1, 0))
+        );
         assert_eq!(reassembly.next_deadline(), Some(later + TIMEOUT_V4));
         expired.clear();
-        assert_eq!(reassembly.expire(&memory, later + TIMEOUT_V4, &mut expired), 1);
-        assert!(expired.is_empty(), "nobody is told of a packet whose beginning never came");
+        assert_eq!(
+            reassembly.expire(&memory, later + TIMEOUT_V4, &mut expired),
+            1
+        );
+        assert!(
+            expired.is_empty(),
+            "nobody is told of a packet whose beginning never came"
+        );
         assert_eq!(reassembly.next_deadline(), Some(later + TIMEOUT_V6));
-        assert_eq!(reassembly.expire(&memory, later + TIMEOUT_V6, &mut expired), 1);
+        assert_eq!(
+            reassembly.expire(&memory, later + TIMEOUT_V6, &mut expired),
+            1
+        );
         assert_eq!((expired.len(), reassembly.len(), memory.used()), (1, 0, 0));
     }
 
@@ -559,15 +787,28 @@ mod tests {
         let each = 59_992 + PER_FRAGMENT + PER_PACKET;
         let fit = LIMIT / each;
         for id in 0..fit as u32 + 5 {
-            assert_eq!(reassembly.add(&memory, now, key(id), piece(&head, &payload, 8..60_000)), Outcome::Kept);
+            assert_eq!(
+                reassembly.add(&memory, now, key(id), piece(&head, &payload, 8..60_000)),
+                Outcome::Kept
+            );
             assert!(reassembly.memory() <= LIMIT);
         }
         assert_eq!(reassembly.len(), fit);
         // The first five are gone: a fragment of one of them begins a packet anew.
-        assert_eq!(reassembly.add(&memory, now, key(0), piece(&head, &payload, 0..8)), Outcome::Kept);
+        assert_eq!(
+            reassembly.add(&memory, now, key(0), piece(&head, &payload, 0..8)),
+            Outcome::Kept
+        );
         assert_eq!(reassembly.len(), fit + 1);
         // One of those that stayed is made whole.
-        let Outcome::Whole(packet) = reassembly.add(&memory, now, key(fit as u32 + 4), piece(&head, &payload, 0..8)) else { panic!() };
+        let Outcome::Whole(packet) = reassembly.add(
+            &memory,
+            now,
+            key(fit as u32 + 4),
+            piece(&head, &payload, 0..8),
+        ) else {
+            panic!()
+        };
         assert_eq!(packet.len(), 20 + 60_000);
         assert_eq!(memory.used(), reassembly.memory() as u64);
     }

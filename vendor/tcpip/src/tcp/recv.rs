@@ -150,7 +150,16 @@ impl Receiver {
             taken: 0,
             ratio: 512,
             reserve,
-            tuning: Tuning { rtt: None, echoed: 0, largest: 0, window_end: 0, window_since: Instant::ZERO, since: Instant::ZERO, taken: 0, most: 0 },
+            tuning: Tuning {
+                rtt: None,
+                echoed: 0,
+                largest: 0,
+                window_end: 0,
+                window_since: Instant::ZERO,
+                since: Instant::ZERO,
+                taken: 0,
+                most: 0,
+            },
         }
     }
 
@@ -159,7 +168,13 @@ impl Receiver {
     /// that was sent; it counts on packets as long as the peer's packets get, which are
     /// sent without waiting for more data. Without timestamps a round trip is what a window
     /// of data takes to arrive.
-    pub fn measure(&mut self, now: Instant, packet: u64, timestamps: bool, echo: Option<(u32, Duration)>) {
+    pub fn measure(
+        &mut self,
+        now: Instant,
+        packet: u64,
+        timestamps: bool,
+        echo: Option<(u32, Duration)>,
+    ) {
         let tuning = &mut self.tuning;
         tuning.largest = tuning.largest.max(packet);
         if timestamps {
@@ -190,7 +205,9 @@ impl Receiver {
     /// measured none. With `grow` unset the buffer stays as it is: the stack is short of
     /// memory.
     pub fn tune(&mut self, now: Instant, rtt: Option<Duration>, mss: u64, most: u64, grow: bool) {
-        let Some(rtt) = self.tuning.rtt.or(rtt) else { return };
+        let Some(rtt) = self.tuning.rtt.or(rtt) else {
+            return;
+        };
         let tuning = &mut self.tuning;
         if now.since(tuning.since) < rtt {
             return;
@@ -200,7 +217,8 @@ impl Receiver {
             if grow {
                 let mut window = u128::from(taken) * 2 + 16 * u128::from(mss);
                 if tuning.most > 0 {
-                    window += 2 * window * u128::from(taken - tuning.most) / u128::from(tuning.most);
+                    window +=
+                        2 * window * u128::from(taken - tuning.most) / u128::from(tuning.most);
                 }
                 // The payload, in the memory that payload has been arriving in.
                 let wanted = (window * 1024 / u128::from(self.ratio)).min(u128::from(most)) as u64;
@@ -247,7 +265,9 @@ impl Receiver {
     /// free in the buffer or nothing waits behind a gap any more.
     fn prune(&mut self, memory: &Memory, needed: u64) {
         while self.charged + self.ooo_charged + needed > self.buffer {
-            let Some((start, run)) = self.ooo.pop_last() else { break };
+            let Some((start, run)) = self.ooo.pop_last() else {
+                break;
+            };
             self.sacks.retain(|(left, _)| *left != start);
             self.release_ooo(memory, run);
         }
@@ -264,7 +284,8 @@ impl Receiver {
 
     /// Notes that the stretch that starts at `start` changed last.
     fn touch(&mut self, start: u64, end: u64) {
-        self.sacks.retain(|(left, right)| *right < start || *left > end);
+        self.sacks
+            .retain(|(left, right)| *right < start || *left > end);
         if self.sacks.len() == self.sacks.inline_size() {
             self.sacks.pop();
         }
@@ -300,24 +321,27 @@ impl Receiver {
     /// Copies every piece whose memory is more than `quarters` quarters of its payload.
     fn compact(&mut self, memory: &Memory, pool: &Pool, chunks: &mut Chunks, quarters: u64) {
         // Returns how much less memory is counted for the pieces afterwards.
-        let compact = |pieces: &mut dyn Iterator<Item = Chunk>, out: &mut dyn FnMut(Chunk)| -> u64 {
-            let mut saved = 0;
-            for chunk in pieces {
-                if u64::from(chunk.charge) > chunk.len() as u64 * quarters / 4 {
-                    let mut counted = 0;
-                    for copy in pool.copy(&chunk.bytes) {
-                        counted += u64::from(copy.charge);
-                        out(copy);
+        let compact =
+            |pieces: &mut dyn Iterator<Item = Chunk>, out: &mut dyn FnMut(Chunk)| -> u64 {
+                let mut saved = 0;
+                for chunk in pieces {
+                    if u64::from(chunk.charge) > chunk.len() as u64 * quarters / 4 {
+                        let mut counted = 0;
+                        for copy in pool.copy(&chunk.bytes) {
+                            counted += u64::from(copy.charge);
+                            out(copy);
+                        }
+                        saved += u64::from(chunk.charge) - counted;
+                    } else {
+                        out(chunk);
                     }
-                    saved += u64::from(chunk.charge) - counted;
-                } else {
-                    out(chunk);
                 }
-            }
-            saved
-        };
+                saved
+            };
         let mut queue = VecDeque::with_capacity(self.queue.len());
-        let saved = compact(&mut self.queue.drain(..), &mut |chunk| queue.push_back(chunk));
+        let saved = compact(&mut self.queue.drain(..), &mut |chunk| {
+            queue.push_back(chunk)
+        });
         self.queue = queue;
         self.charged -= saved;
         memory.release(saved);
@@ -382,13 +406,18 @@ impl Receiver {
             // the farthest itself and lies behind a gap is the one to go.
             let mut freed = 0;
             while freed < charge {
-                let Some(entry) = self.ooo.last_entry().filter(|entry| *entry.key() >= end) else { break };
+                let Some(entry) = self.ooo.last_entry().filter(|entry| *entry.key() >= end) else {
+                    break;
+                };
                 let (run_start, run) = entry.remove_entry();
                 self.sacks.retain(|(left, _)| *left != run_start);
                 freed += chunks_charge(&run.chunks);
                 self.release_ooo(memory, run);
             }
-            if start > self.nxt && freed < charge && self.charged + self.ooo_charged + charge > self.reserve {
+            if start > self.nxt
+                && freed < charge
+                && self.charged + self.ooo_charged + charge > self.reserve
+            {
                 taken.dropped = Some(DropReason::MemoryLimit);
                 taken.out_of_order = self.has_gap();
                 return taken;
@@ -399,14 +428,24 @@ impl Receiver {
         // turns out to need a little more: only a buffer that is full already turns data away.
         let held = self.charged + self.ooo_charged;
         let over_buffer = held >= self.buffer && held + charge > self.reserve;
-        let over_limit = memory.would_exceed(charge) || (memory.pressure() == Pressure::Full && held + charge > self.reserve);
+        let over_limit = memory.would_exceed(charge)
+            || (memory.pressure() == Pressure::Full && held + charge > self.reserve);
         if over_buffer || over_limit {
-            taken.dropped = Some(if over_buffer { DropReason::ReceiveBuffer } else { DropReason::MemoryLimit });
+            taken.dropped = Some(if over_buffer {
+                DropReason::ReceiveBuffer
+            } else {
+                DropReason::MemoryLimit
+            });
             taken.out_of_order = self.has_gap();
             return taken;
         }
         let before = self.nxt;
-        if start == self.nxt && self.ooo.first_key_value().is_none_or(|(first, _)| *first >= end) {
+        if start == self.nxt
+            && self
+                .ooo
+                .first_key_value()
+                .is_none_or(|(first, _)| *first >= end)
+        {
             // The common case: in order, and nothing that waits is touched.
             taken.new = end - start;
             self.accept(memory, chunks);
@@ -444,9 +483,19 @@ impl Receiver {
         let mut new = 0;
         let mut at = start;
         // The stretch that starts at or before `start` may cover its beginning.
-        let mut cursor = self.ooo.range(..=start).next_back().map(|(first, run)| (*first, run.end)).filter(|(_, run_end)| *run_end > start);
+        let mut cursor = self
+            .ooo
+            .range(..=start)
+            .next_back()
+            .map(|(first, run)| (*first, run.end))
+            .filter(|(_, run_end)| *run_end > start);
         if cursor.is_none() {
-            cursor = self.ooo.range(start..).next().map(|(first, run)| (*first, run.end)).filter(|(first, _)| *first < end);
+            cursor = self
+                .ooo
+                .range(start..)
+                .next()
+                .map(|(first, run)| (*first, run.end))
+                .filter(|(first, _)| *first < end);
         }
         let mut pieces: SmallVec<[(u64, Chunks); 2]> = SmallVec::new();
         while at < end {
@@ -457,7 +506,12 @@ impl Receiver {
                     self.duplicate(at, covered);
                     take_front(&mut chunks, covered - at);
                     at = covered;
-                    cursor = self.ooo.range(run_end..).next().map(|(first, run)| (*first, run.end)).filter(|(first, _)| *first < end);
+                    cursor = self
+                        .ooo
+                        .range(run_end..)
+                        .next()
+                        .map(|(first, run)| (*first, run.end))
+                        .filter(|(first, _)| *first < end);
                 }
                 Some((run_start, _)) => {
                     pieces.push((at, take_front(&mut chunks, run_start - at)));
@@ -475,7 +529,13 @@ impl Receiver {
             memory.charge(charge);
             self.ooo_bytes += len;
             self.ooo_charged += charge;
-            self.ooo.insert(piece_start, Run { end: piece_start + len, chunks: piece });
+            self.ooo.insert(
+                piece_start,
+                Run {
+                    end: piece_start + len,
+                    chunks: piece,
+                },
+            );
         }
         if new > 0 {
             let (left, right) = self.join(start, end);
@@ -489,11 +549,25 @@ impl Receiver {
     /// Joins the stretches that touch within or next to `[start, end)` into one, and returns
     /// that one's bounds.
     fn join(&mut self, start: u64, end: u64) -> (u64, u64) {
-        let before = self.ooo.range(..start).next_back().filter(|(_, run)| run.end >= start).map(|(first, _)| *first);
-        let first = before.unwrap_or_else(|| *self.ooo.range(start..end).next().expect("a stretch was just put in").0);
+        let before = self
+            .ooo
+            .range(..start)
+            .next_back()
+            .filter(|(_, run)| run.end >= start)
+            .map(|(first, _)| *first);
+        let first = before.unwrap_or_else(|| {
+            *self
+                .ooo
+                .range(start..end)
+                .next()
+                .expect("a stretch was just put in")
+                .0
+        });
         loop {
             let run_end = self.ooo[&first].end;
-            let Some(next) = self.ooo.remove(&run_end) else { return (first, run_end) };
+            let Some(next) = self.ooo.remove(&run_end) else {
+                return (first, run_end);
+            };
             self.sacks.retain(|(left, _)| *left != run_end);
             let run = self.ooo.get_mut(&first).expect("the stretch is there");
             run.end = next.end;
@@ -567,7 +641,11 @@ impl Receiver {
         if let Some(dsack) = self.dsack {
             blocks.push(dsack);
             // A duplicate inside a stretch behind a gap is followed by that stretch.
-            if let Some(holder) = self.sacks.iter().find(|(left, right)| *left <= dsack.0 && dsack.1 <= *right) {
+            if let Some(holder) = self
+                .sacks
+                .iter()
+                .find(|(left, right)| *left <= dsack.0 && dsack.1 <= *right)
+            {
                 blocks.push(*holder);
             }
         }
@@ -586,7 +664,10 @@ impl Receiver {
     /// The stretches that wait behind gaps, in order.
     #[cfg(test)]
     fn runs(&self) -> Vec<(u64, u64)> {
-        self.ooo.iter().map(|(start, run)| (*start, run.end)).collect()
+        self.ooo
+            .iter()
+            .map(|(start, run)| (*start, run.end))
+            .collect()
     }
 }
 
@@ -617,7 +698,14 @@ mod tests {
     fn data_in_order_waits_for_the_application() {
         let (mut receiver, memory) = receiver();
         let taken = receiver.insert(&memory, 1, chunk(b"hello "));
-        assert_eq!(taken, Taken { advanced: 6, new: 6, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                advanced: 6,
+                new: 6,
+                ..Taken::default()
+            }
+        );
         receiver.insert(&memory, 7, chunk(b"world"));
         assert_eq!((receiver.nxt, receiver.queued, memory.used()), (12, 11, 11));
         assert_eq!(read_all(&mut receiver, &memory), b"hello world");
@@ -629,19 +717,54 @@ mod tests {
     fn data_behind_a_gap_waits_for_the_gap_to_close() {
         let (mut receiver, memory) = receiver();
         let taken = receiver.insert(&memory, 11, chunk(b"cccc"));
-        assert_eq!(taken, Taken { new: 4, out_of_order: true, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                new: 4,
+                out_of_order: true,
+                ..Taken::default()
+            }
+        );
         receiver.insert(&memory, 21, chunk(b"eeee"));
-        assert_eq!(&receiver.sack_blocks(4)[..], &[(21, 25), (11, 15)], "the stretch that changed last comes first");
+        assert_eq!(
+            &receiver.sack_blocks(4)[..],
+            &[(21, 25), (11, 15)],
+            "the stretch that changed last comes first"
+        );
         receiver.insert(&memory, 15, chunk(b"dd"));
         assert_eq!(&receiver.sack_blocks(4)[..], &[(11, 17), (21, 25)]);
-        assert_eq!((receiver.nxt, receiver.ooo_bytes, receiver.runs()), (1, 10, vec![(11, 17), (21, 25)]));
+        assert_eq!(
+            (receiver.nxt, receiver.ooo_bytes, receiver.runs()),
+            (1, 10, vec![(11, 17), (21, 25)])
+        );
         let taken = receiver.insert(&memory, 1, chunk(b"aaaaabbbbb"));
-        assert_eq!(taken, Taken { advanced: 16, new: 10, out_of_order: true, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                advanced: 16,
+                new: 10,
+                out_of_order: true,
+                ..Taken::default()
+            }
+        );
         assert_eq!(&receiver.sack_blocks(4)[..], &[(21, 25)]);
         let taken = receiver.insert(&memory, 17, chunk(b"xxxx"));
-        assert_eq!(taken, Taken { advanced: 8, new: 4, ..Taken::default() });
-        assert_eq!(read_all(&mut receiver, &memory), b"aaaaabbbbbccccddxxxxeeee");
-        assert_eq!((receiver.ooo_bytes, receiver.ooo_charged, memory.used()), (0, 0, 0));
+        assert_eq!(
+            taken,
+            Taken {
+                advanced: 8,
+                new: 4,
+                ..Taken::default()
+            }
+        );
+        assert_eq!(
+            read_all(&mut receiver, &memory),
+            b"aaaaabbbbbccccddxxxxeeee"
+        );
+        assert_eq!(
+            (receiver.ooo_bytes, receiver.ooo_charged, memory.used()),
+            (0, 0, 0)
+        );
     }
 
     #[test]
@@ -650,26 +773,59 @@ mod tests {
         receiver.insert(&memory, 1, chunk(b"0123456789"));
         // All of it before what is expected.
         let taken = receiver.insert(&memory, 3, chunk(b"2345"));
-        assert_eq!(taken, Taken { duplicate: true, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                duplicate: true,
+                ..Taken::default()
+            }
+        );
         assert_eq!(&receiver.sack_blocks(4)[..], &[(3, 7)]);
         receiver.dsack = None;
         // Part of it before what is expected.
         let taken = receiver.insert(&memory, 9, chunk(b"89ab"));
-        assert_eq!(taken, Taken { advanced: 2, new: 2, duplicate: true, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                advanced: 2,
+                new: 2,
+                duplicate: true,
+                ..Taken::default()
+            }
+        );
         assert_eq!(&receiver.sack_blocks(4)[..], &[(9, 11)]);
         receiver.dsack = None;
         // A duplicate of data behind a gap is reported with the stretch it lies in.
         receiver.insert(&memory, 21, chunk(b"klmnop"));
         let taken = receiver.insert(&memory, 23, chunk(b"mn"));
-        assert_eq!(taken, Taken { duplicate: true, out_of_order: true, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                duplicate: true,
+                out_of_order: true,
+                ..Taken::default()
+            }
+        );
         assert_eq!(&receiver.sack_blocks(4)[..], &[(23, 25), (21, 27)]);
         receiver.dsack = None;
         // New data on both sides of data that is there.
         let taken = receiver.insert(&memory, 19, chunk(b"ijKLMNOPqr"));
-        assert_eq!(taken, Taken { new: 4, duplicate: true, out_of_order: true, ..Taken::default() });
+        assert_eq!(
+            taken,
+            Taken {
+                new: 4,
+                duplicate: true,
+                out_of_order: true,
+                ..Taken::default()
+            }
+        );
         assert_eq!(&receiver.sack_blocks(4)[..], &[(21, 27), (19, 29)]);
         receiver.insert(&memory, 13, chunk(b"cdefgh"));
-        assert_eq!(read_all(&mut receiver, &memory), b"0123456789abcdefghijklmnopqr", "what came first is kept");
+        assert_eq!(
+            read_all(&mut receiver, &memory),
+            b"0123456789abcdefghijklmnopqr",
+            "what came first is kept"
+        );
     }
 
     #[test]
@@ -680,9 +836,17 @@ mod tests {
         let taken = receiver.insert(&memory, 513, chunk(b"x"));
         assert_eq!(taken.dropped, Some(DropReason::OutOfWindow));
         let taken = receiver.insert(&memory, 510, chunk(b"abcdef"));
-        assert_eq!((taken.new, receiver.runs()), (3, vec![(510, 513)]), "what reaches beyond the window is cut off");
+        assert_eq!(
+            (taken.new, receiver.runs()),
+            (3, vec![(510, 513)]),
+            "what reaches beyond the window is cut off"
+        );
         receiver.edge = 600;
-        assert_eq!(receiver.limit(), 600, "what the peer was told of still holds");
+        assert_eq!(
+            receiver.limit(),
+            600,
+            "what the peer was told of still holds"
+        );
     }
 
     #[test]
@@ -702,13 +866,22 @@ mod tests {
         assert_eq!(&receiver.sack_blocks(4)[..], &[(3001, 4001), (5001, 6001)]);
         receiver.insert(&memory, 1001, block(2));
         receiver.insert(&memory, 2001, block(2));
-        assert_eq!((receiver.charged, receiver.ooo_charged, receiver.nxt), (3000, 0, 3001));
+        assert_eq!(
+            (receiver.charged, receiver.ooo_charged, receiver.nxt),
+            (3000, 0, 3001)
+        );
         // Nothing is left to give up: the segment is dropped.
         let taken = receiver.insert(&memory, 3001, block(4));
-        assert_eq!((taken.new, taken.dropped), (0, Some(DropReason::ReceiveBuffer)));
+        assert_eq!(
+            (taken.new, taken.dropped),
+            (0, Some(DropReason::ReceiveBuffer))
+        );
         assert_eq!(memory.used(), 3000);
         receiver.clear(&memory);
-        assert_eq!((memory.used(), receiver.queued, receiver.charged), (0, 0, 0));
+        assert_eq!(
+            (memory.used(), receiver.queued, receiver.charged),
+            (0, 0, 0)
+        );
     }
 
     #[test]
@@ -717,7 +890,12 @@ mod tests {
         let mut receiver = Receiver::new(0, 70_000, 0, 0);
         receiver.edge = 1 << 20;
         // A frame of 3000 bytes that keeps 64 KiB, as a device hands them over.
-        let frame = |byte: u8| Chunks::from_iter([Chunk { bytes: Bytes::from(vec![byte; 3000]), charge: 65_664 }]);
+        let frame = |byte: u8| {
+            Chunks::from_iter([Chunk {
+                bytes: Bytes::from(vec![byte; 3000]),
+                charge: 65_664,
+            }])
+        };
         receiver.insert(&memory, 1, frame(1));
         // One behind a gap.
         receiver.insert(&memory, 9001, frame(4));
@@ -726,17 +904,31 @@ mod tests {
         // to what it holds, and as that is not enough, is copied itself.
         let mut next = frame(2);
         receiver.make_room(&memory, &pool, &mut next);
-        assert_eq!((receiver.charged, receiver.ooo_charged, chunks_charge(&next)), (3000, 3000, 3000));
+        assert_eq!(
+            (receiver.charged, receiver.ooo_charged, chunks_charge(&next)),
+            (3000, 3000, 3000)
+        );
         assert_eq!(receiver.insert(&memory, 3001, next).dropped, None);
         // What is there is compact already: the one after that is copied alone.
         let mut next = frame(3);
         receiver.make_room(&memory, &pool, &mut next);
         assert_eq!((receiver.charged, chunks_charge(&next)), (6000, 3000));
-        assert_eq!(receiver.insert(&memory, 6001, next).advanced, 6000, "the gap is closed");
-        assert_eq!((receiver.charged, receiver.ooo_charged, memory.used()), (12_000, 0, 12_000));
+        assert_eq!(
+            receiver.insert(&memory, 6001, next).advanced,
+            6000,
+            "the gap is closed"
+        );
+        assert_eq!(
+            (receiver.charged, receiver.ooo_charged, memory.used()),
+            (12_000, 0, 12_000)
+        );
         let data = read_all(&mut receiver, &memory);
         assert_eq!(data.len(), 12_000);
-        assert!(data.chunks(3000).enumerate().all(|(index, piece)| piece.iter().all(|byte| *byte == index as u8 + 1)));
+        assert!(
+            data.chunks(3000)
+                .enumerate()
+                .all(|(index, piece)| piece.iter().all(|byte| *byte == index as u8 + 1))
+        );
         // With room to spare nothing is touched.
         let mut next = frame(5);
         receiver.make_room(&memory, &pool, &mut next);
@@ -750,7 +942,12 @@ mod tests {
         receiver.edge = 1 << 20;
         // Segments of 60,000 bytes that keep 65,664 each: two of them are 120,000 bytes of
         // payload, which the buffer has room for, in 131,328 bytes of memory.
-        let segment = |byte: u8| Chunks::from_iter([Chunk { bytes: Bytes::from(vec![byte; 60_000]), charge: 65_664 }]);
+        let segment = |byte: u8| {
+            Chunks::from_iter([Chunk {
+                bytes: Bytes::from(vec![byte; 60_000]),
+                charge: 65_664,
+            }])
+        };
         receiver.insert(&memory, 1, segment(1));
         let mut next = segment(2);
         receiver.make_room(&memory, &pool, &mut next);
@@ -758,7 +955,10 @@ mod tests {
         assert_eq!(receiver.insert(&memory, 60_001, next).dropped, None);
         assert_eq!((receiver.charged, memory.used()), (120_000, 120_000));
         let data = read_all(&mut receiver, &memory);
-        assert!(data[..60_000].iter().all(|byte| *byte == 1) && data[60_000..].iter().all(|byte| *byte == 2));
+        assert!(
+            data[..60_000].iter().all(|byte| *byte == 1)
+                && data[60_000..].iter().all(|byte| *byte == 2)
+        );
     }
 
     #[test]
@@ -768,7 +968,10 @@ mod tests {
         let mut receiver = Receiver::new(0, 1 << 20, 0, 2000);
         let block = || Chunks::from_iter([Chunk::plain(Bytes::from(vec![0u8; 1500]))]);
         assert_eq!(receiver.insert(&memory, 1, block()).dropped, None);
-        assert_eq!(receiver.insert(&memory, 1501, block()).dropped, Some(DropReason::MemoryLimit));
+        assert_eq!(
+            receiver.insert(&memory, 1501, block()).dropped,
+            Some(DropReason::MemoryLimit)
+        );
         memory.release(10_000);
         assert_eq!(receiver.insert(&memory, 1501, block()).dropped, None);
     }
@@ -779,7 +982,14 @@ mod tests {
         let before = receiver.window();
         // Payload that fills a tenth of what is counted for it.
         for index in 0..64 {
-            receiver.insert(&memory, 1 + index * 100, Chunks::from_iter([Chunk { bytes: Bytes::from(vec![0u8; 100]), charge: 1000 }]));
+            receiver.insert(
+                &memory,
+                1 + index * 100,
+                Chunks::from_iter([Chunk {
+                    bytes: Bytes::from(vec![0u8; 100]),
+                    charge: 1000,
+                }]),
+            );
         }
         assert!(receiver.ratio < 120, "{}", receiver.ratio);
         assert!(receiver.window() < before / 4);

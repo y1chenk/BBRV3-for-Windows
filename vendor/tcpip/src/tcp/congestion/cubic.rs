@@ -125,7 +125,13 @@ impl Cubic {
             peak: None,
             stage: None,
             held_since: None,
-            start: Some(HyStart { round: 0, last: None, current: None, samples: 0, conservative: None }),
+            start: Some(HyStart {
+                round: 0,
+                last: None,
+                current: None,
+                samples: 0,
+                conservative: None,
+            }),
             before: None,
             reduction: None,
         }
@@ -156,13 +162,19 @@ impl Cubic {
             start.samples = 0;
         }
         if sender.window_limited && sample.acked > 0 {
-            let limit = if sender.paced { u32::MAX } else { BURST_LIMIT.saturating_mul(self.mss) };
+            let limit = if sender.paced {
+                u32::MAX
+            } else {
+                BURST_LIMIT.saturating_mul(self.mss)
+            };
             let growth = sample.delivered.min(limit);
             match &mut start.conservative {
                 None => self.window = self.window.saturating_add(growth),
                 Some(conservative) => {
                     conservative.credit = conservative.credit.saturating_add(growth);
-                    self.window = self.window.saturating_add(conservative.credit / CSS_GROWTH_DIVISOR);
+                    self.window = self
+                        .window
+                        .saturating_add(conservative.credit / CSS_GROWTH_DIVISOR);
                     conservative.credit %= CSS_GROWTH_DIVISOR;
                 }
             }
@@ -175,11 +187,17 @@ impl Cubic {
             && let Some(current) = start.current
         {
             match (start.conservative, start.last) {
-                (Some(conservative), _) if current < conservative.baseline => start.conservative = None,
+                (Some(conservative), _) if current < conservative.baseline => {
+                    start.conservative = None
+                }
                 (None, Some(last)) => {
                     let longer = (last / MIN_RTT_DIVISOR).clamp(MIN_RTT_THRESH, MAX_RTT_THRESH);
                     if current >= last.saturating_add(longer) {
-                        start.conservative = Some(Conservative { baseline: current, rounds: 0, credit: 0 });
+                        start.conservative = Some(Conservative {
+                            baseline: current,
+                            rounds: 0,
+                            credit: 0,
+                        });
                     }
                 }
                 _ => {}
@@ -195,13 +213,21 @@ impl Cubic {
         let peak = *self.peak.get_or_insert(window);
         let mut stage = match self.stage {
             Some(stage) => stage,
-            None => Stage { began: now, to_peak: ((peak - window) / (C * f64::from(self.mss))).cbrt(), reno: window },
+            None => Stage {
+                began: now,
+                to_peak: ((peak - window) / (C * f64::from(self.mss))).cbrt(),
+                reno: window,
+            },
         };
         let elapsed = now.since(stage.began).as_secs_f64();
         let rtt = sender.smoothed_rtt.map_or(0.0, |rtt| rtt.as_secs_f64());
         // Reno adds a packet for every window that is delivered; less, until its window is
         // back where the reduction began, to make up for having reduced by less than half.
-        let alpha = if stage.reno >= f64::from(self.prior) { 1.0 } else { ALPHA };
+        let alpha = if stage.reno >= f64::from(self.prior) {
+            1.0
+        } else {
+            ALPHA
+        };
         stage.reno += alpha * f64::from(self.mss) * f64::from(delivered) / window;
         if curve(self.mss, peak, stage.to_peak, elapsed) < stage.reno {
             // The curve is below what Reno would have: the window is Reno's.
@@ -209,7 +235,8 @@ impl Cubic {
         } else {
             // A window's worth of acknowledgments takes the window to where the curve is a
             // round trip from now, by at most half as much again.
-            let target = curve(self.mss, peak, stage.to_peak, elapsed + rtt).clamp(window, 1.5 * window);
+            let target =
+                curve(self.mss, peak, stage.to_peak, elapsed + rtt).clamp(window, 1.5 * window);
             self.credit += (target - window) * f64::from(delivered) / window;
             let whole = self.credit as u32;
             self.window = self.window.saturating_add(whole);
@@ -307,13 +334,25 @@ impl Congestion for Cubic {
                 // peak is taken to be lower still (RFC 9438, section 4.7).
                 let window = f64::from(self.window);
                 let short = self.peak.is_some_and(|peak| window < peak);
-                self.peak = Some(if short { window * FAST_CONVERGENCE } else { window });
-                let left = if event == CongestionEvent::Ecn { BETA_MARKED } else { BETA };
+                self.peak = Some(if short {
+                    window * FAST_CONVERGENCE
+                } else {
+                    window
+                });
+                let left = if event == CongestionEvent::Ecn {
+                    BETA_MARKED
+                } else {
+                    BETA
+                };
                 let reduced = (flight * left / 100) as u32;
                 self.threshold = reduced.max(floor);
                 // A mark takes the window down to one packet if need be, a loss to two (RFC
                 // 9438, figure 5).
-                let target = if event == CongestionEvent::Ecn { reduced.max(self.mss) } else { self.threshold };
+                let target = if event == CongestionEvent::Ecn {
+                    reduced.max(self.mss)
+                } else {
+                    self.threshold
+                };
                 let reduction = Prr::new(target, sender);
                 self.window = reduction.opening(self.window, sender);
                 self.reduction = Some(reduction);
@@ -393,8 +432,19 @@ mod tests {
     }
 
     fn ack(cubic: &mut Cubic, now: Instant, acked: u32, rtt: Option<Duration>) {
-        let sample = RateSample { delivered: acked, acked, ..RateSample::default() };
-        cubic.on_ack(now, &sample, &Sender { smoothed_rtt: rtt, ..sender(cubic.window()) });
+        let sample = RateSample {
+            delivered: acked,
+            acked,
+            ..RateSample::default()
+        };
+        cubic.on_ack(
+            now,
+            &sample,
+            &Sender {
+                smoothed_rtt: rtt,
+                ..sender(cubic.window())
+            },
+        );
     }
 
     /// A window of `window` bytes that has left slow start without a loss.
@@ -402,7 +452,10 @@ mod tests {
         let mut cubic = Cubic::new(MSS);
         let more = window - cubic.window();
         ack(&mut cubic, Instant::ZERO, more, None);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (window, u32::MAX));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (window, u32::MAX)
+        );
         cubic
     }
 
@@ -411,7 +464,10 @@ mod tests {
         let mut cubic = grown(100_000);
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(100_000));
         cubic.on_recovered(Instant::ZERO, false);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (70_000, 70_000));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (70_000, 70_000)
+        );
         cubic
     }
 
@@ -446,7 +502,11 @@ mod tests {
         ack(&mut cubic, Instant::ZERO, MSS, None);
         let stage = cubic.stage.unwrap();
         assert_eq!(cubic.peak, Some(100_000.0));
-        assert!((stage.to_peak - 4.217_163).abs() < 1e-6, "{}", stage.to_peak);
+        assert!(
+            (stage.to_peak - 4.217_163).abs() < 1e-6,
+            "{}",
+            stage.to_peak
+        );
     }
 
     #[test]
@@ -468,7 +528,10 @@ mod tests {
         for (at, curve_now, curve_ahead) in expected {
             now = flow(&mut cubic, now, seconds(at), rtt);
             let window = cubic.window();
-            assert!(window + MSS >= curve_now && window <= curve_ahead, "{window} at {at} s");
+            assert!(
+                window + MSS >= curve_now && window <= curve_ahead,
+                "{window} at {at} s"
+            );
         }
         assert_eq!(cubic.slow_start_threshold(), 70_000);
     }
@@ -484,7 +547,11 @@ mod tests {
             ack(&mut cubic, now, MSS, Some(rtt));
             now += rtt / 70;
         }
-        assert!((70_520..=70_530).contains(&cubic.window()), "{}", cubic.window());
+        assert!(
+            (70_520..=70_530).contains(&cubic.window()),
+            "{}",
+            cubic.window()
+        );
         // Once Reno would be back at the 100 packets it had, a window adds a whole packet.
         while cubic.window() < 100_000 {
             ack(&mut cubic, now, MSS, Some(rtt));
@@ -495,7 +562,11 @@ mod tests {
             ack(&mut cubic, now, MSS, Some(rtt));
             now += rtt / 100;
         }
-        assert!((window + 990..=window + 1000).contains(&cubic.window()), "{} after {window}", cubic.window());
+        assert!(
+            (window + 990..=window + 1000).contains(&cubic.window()),
+            "{} after {window}",
+            cubic.window()
+        );
     }
 
     #[test]
@@ -506,9 +577,17 @@ mod tests {
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(70_000));
         cubic.on_recovered(Instant::ZERO, false);
         assert_eq!(cubic.peak, Some(59_500.0));
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (49_000, 49_000));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (49_000, 49_000)
+        );
         // Grown beyond the peak before the next loss: the peak is where that happens.
-        flow(&mut cubic, Instant::ZERO, seconds(8.0), Duration::from_millis(200));
+        flow(
+            &mut cubic,
+            Instant::ZERO,
+            seconds(8.0),
+            Duration::from_millis(200),
+        );
         let window = cubic.window();
         assert!(window > 59_500, "{window}");
         cubic.on_congestion(seconds(8.0), CongestionEvent::Loss, &sender(window));
@@ -519,18 +598,49 @@ mod tests {
     fn the_window_comes_down_to_seven_tenths_in_step_with_what_is_delivered() {
         let mut cubic = grown(20_000);
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(20_000));
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (20_000, 14_000));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (20_000, 14_000)
+        );
         // Of every ten packets delivered seven may be sent.
-        let delivered = RateSample { delivered: 1000, ..RateSample::default() };
-        cubic.on_ack(Instant::ZERO, &delivered, &Sender { in_flight: 18_000, ..sender(20_000) });
+        let delivered = RateSample {
+            delivered: 1000,
+            ..RateSample::default()
+        };
+        cubic.on_ack(
+            Instant::ZERO,
+            &delivered,
+            &Sender {
+                in_flight: 18_000,
+                ..sender(20_000)
+            },
+        );
         assert_eq!(cubic.window(), 18_700);
-        cubic.on_ack(Instant::ZERO, &delivered, &Sender { in_flight: 17_000, ..sender(20_000) });
+        cubic.on_ack(
+            Instant::ZERO,
+            &delivered,
+            &Sender {
+                in_flight: 17_000,
+                ..sender(20_000)
+            },
+        );
         assert_eq!(cubic.window(), 18_400);
         cubic.on_sent(Instant::ZERO, 1000, &sender(17_000));
-        cubic.on_ack(Instant::ZERO, &delivered, &Sender { in_flight: 17_000, ..sender(20_000) });
+        cubic.on_ack(
+            Instant::ZERO,
+            &delivered,
+            &Sender {
+                in_flight: 17_000,
+                ..sender(20_000)
+            },
+        );
         assert_eq!(cubic.window(), 18_100);
         cubic.on_recovered(Instant::ZERO, false);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (14_000, 14_000), "the repair ends at the threshold");
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (14_000, 14_000),
+            "the repair ends at the threshold"
+        );
     }
 
     #[test]
@@ -538,7 +648,10 @@ mod tests {
         let mut cubic = grown(20_000);
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Ecn, &sender(20_000));
         cubic.on_recovered(Instant::ZERO, false);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (17_000, 17_000));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (17_000, 17_000)
+        );
         // The threshold is never below two packets; a marked window goes on down to one.
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Ecn, &sender(1100));
         cubic.on_recovered(Instant::ZERO, false);
@@ -552,56 +665,154 @@ mod tests {
     #[test]
     fn a_timeout_starts_again_from_one_packet_and_the_curve_from_the_threshold() {
         let mut cubic = reduced();
-        flow(&mut cubic, Instant::ZERO, seconds(1.0), Duration::from_millis(200));
+        flow(
+            &mut cubic,
+            Instant::ZERO,
+            seconds(1.0),
+            Duration::from_millis(200),
+        );
         let window = cubic.window();
-        cubic.on_congestion(seconds(2.0), CongestionEvent::Timeout { repeated: false }, &Sender { in_flight: 0, ..sender(window) });
+        cubic.on_congestion(
+            seconds(2.0),
+            CongestionEvent::Timeout { repeated: false },
+            &Sender {
+                in_flight: 0,
+                ..sender(window)
+            },
+        );
         let threshold = (u64::from(window) * 7 / 10) as u32;
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (1000, threshold));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (1000, threshold)
+        );
         // The timer runs out again with nothing acknowledged, on a path that takes smaller
         // packets by now: one of those, and the threshold stands.
-        cubic.on_congestion(seconds(2.4), CongestionEvent::Timeout { repeated: true }, &Sender { in_flight: 0, mss: 600, ..sender(1000) });
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (600, threshold));
-        cubic.on_congestion(seconds(2.8), CongestionEvent::Timeout { repeated: true }, &Sender { in_flight: 0, ..sender(1000) });
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (1000, threshold));
+        cubic.on_congestion(
+            seconds(2.4),
+            CongestionEvent::Timeout { repeated: true },
+            &Sender {
+                in_flight: 0,
+                mss: 600,
+                ..sender(1000)
+            },
+        );
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (600, threshold)
+        );
+        cubic.on_congestion(
+            seconds(2.8),
+            CongestionEvent::Timeout { repeated: true },
+            &Sender {
+                in_flight: 0,
+                ..sender(1000)
+            },
+        );
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (1000, threshold)
+        );
         cubic.on_recovered(seconds(2.0), false);
         // Slow start up to the threshold: what one acknowledgment has beyond it is counted
         // in congestion avoidance.
-        ack(&mut cubic, seconds(3.0), threshold, Some(Duration::from_millis(200)));
-        assert!((threshold..threshold + MSS).contains(&cubic.window()), "{}", cubic.window());
+        ack(
+            &mut cubic,
+            seconds(3.0),
+            threshold,
+            Some(Duration::from_millis(200)),
+        );
+        assert!(
+            (threshold..threshold + MSS).contains(&cubic.window()),
+            "{}",
+            cubic.window()
+        );
         // The curve flattens where congestion avoidance begins, and leaves from there.
         let stage = cubic.stage.unwrap();
-        assert_eq!((cubic.peak, stage.to_peak, stage.began), (Some(f64::from(threshold)), 0.0, seconds(3.0)));
-        flow(&mut cubic, seconds(3.0), seconds(6.0), Duration::from_millis(200));
+        assert_eq!(
+            (cubic.peak, stage.to_peak, stage.began),
+            (Some(f64::from(threshold)), 0.0, seconds(3.0))
+        );
+        flow(
+            &mut cubic,
+            seconds(3.0),
+            seconds(6.0),
+            Duration::from_millis(200),
+        );
         // Three seconds on: 0.4 * 3^3 = 10.8 packets above, 13.1 a round trip later.
         let window = cubic.window();
-        assert!((threshold + 9_800..=threshold + 13_107).contains(&window), "{window} from {threshold}");
+        assert!(
+            (threshold + 9_800..=threshold + 13_107).contains(&window),
+            "{window} from {threshold}"
+        );
     }
 
     #[test]
     fn a_congestion_that_was_none_is_undone() {
         // Found out before the repair has ended.
         let mut cubic = reduced();
-        let now = flow(&mut cubic, Instant::ZERO, seconds(1.0), Duration::from_millis(200));
-        let (window, stage, peak, prior) = (cubic.window(), cubic.stage.unwrap(), cubic.peak, cubic.prior);
+        let now = flow(
+            &mut cubic,
+            Instant::ZERO,
+            seconds(1.0),
+            Duration::from_millis(200),
+        );
+        let (window, stage, peak, prior) = (
+            cubic.window(),
+            cubic.stage.unwrap(),
+            cubic.peak,
+            cubic.prior,
+        );
         cubic.on_congestion(now, CongestionEvent::Loss, &sender(window));
-        assert_eq!((cubic.peak, cubic.prior, cubic.stage.is_none()), (Some(f64::from(window) * 0.85), window, true));
+        assert_eq!(
+            (cubic.peak, cubic.prior, cubic.stage.is_none()),
+            (Some(f64::from(window) * 0.85), window, true)
+        );
         cubic.on_recovered(now, true);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold(), cubic.peak, cubic.prior), (window, 70_000, peak, prior));
+        assert_eq!(
+            (
+                cubic.window(),
+                cubic.slow_start_threshold(),
+                cubic.peak,
+                cubic.prior
+            ),
+            (window, 70_000, peak, prior)
+        );
         let restored = cubic.stage.unwrap();
-        assert_eq!((restored.began, restored.to_peak, restored.reno), (stage.began, stage.to_peak, stage.reno));
+        assert_eq!(
+            (restored.began, restored.to_peak, restored.reno),
+            (stage.began, stage.to_peak, stage.reno)
+        );
         // Found out after the repair has ended.
-        cubic.on_congestion(now, CongestionEvent::Timeout { repeated: false }, &Sender { in_flight: 0, ..sender(window) });
+        cubic.on_congestion(
+            now,
+            CongestionEvent::Timeout { repeated: false },
+            &Sender {
+                in_flight: 0,
+                ..sender(window)
+            },
+        );
         cubic.on_recovered(now, false);
         assert_eq!((cubic.window(), cubic.peak), (1000, None));
         cubic.on_recovered(now, true);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold(), cubic.peak, cubic.prior), (window, 70_000, peak, prior));
+        assert_eq!(
+            (
+                cubic.window(),
+                cubic.slow_start_threshold(),
+                cubic.peak,
+                cubic.prior
+            ),
+            (window, 70_000, peak, prior)
+        );
         // In the first slow start: HyStart++ goes on.
         let mut cubic = grown(40_000);
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(40_000));
         assert!(cubic.start.is_none());
         cubic.on_recovered(Instant::ZERO, false);
         cubic.on_recovered(Instant::ZERO, true);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold(), cubic.peak), (40_000, u32::MAX, None));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold(), cubic.peak),
+            (40_000, u32::MAX, None)
+        );
         assert!(cubic.start.is_some());
     }
 
@@ -611,29 +822,56 @@ mod tests {
         cubic.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(70_000));
         cubic.on_recovered(Instant::ZERO, false);
         assert_eq!(cubic.window(), 49_000);
-        flow(&mut cubic, Instant::ZERO, seconds(20.0), Duration::from_millis(200));
+        flow(
+            &mut cubic,
+            Instant::ZERO,
+            seconds(20.0),
+            Duration::from_millis(200),
+        );
         let (window, peak) = (cubic.window(), cubic.peak);
         assert!(window > 70_000, "{window}");
         cubic.on_recovered(seconds(20.0), true);
-        assert_eq!((cubic.window(), cubic.slow_start_threshold(), cubic.peak), (window, 49_000, peak));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold(), cubic.peak),
+            (window, 49_000, peak)
+        );
     }
 
     #[test]
     fn a_window_that_was_not_used_does_not_grow() {
-        let limited = |cubic: &Cubic| Sender { window_limited: false, ..sender(cubic.window() / 2) };
-        let acked = RateSample { delivered: 5000, acked: 5000, ..RateSample::default() };
+        let limited = |cubic: &Cubic| Sender {
+            window_limited: false,
+            ..sender(cubic.window() / 2)
+        };
+        let acked = RateSample {
+            delivered: 5000,
+            acked: 5000,
+            ..RateSample::default()
+        };
         // In the first slow start.
         let mut cubic = Cubic::new(MSS);
         cubic.on_ack(Instant::ZERO, &acked, &limited(&cubic));
         assert_eq!(cubic.window(), 10_000);
         // In congestion avoidance.
         let mut cubic = reduced();
-        flow(&mut cubic, Instant::ZERO, seconds(1.0), Duration::from_millis(200));
+        flow(
+            &mut cubic,
+            Instant::ZERO,
+            seconds(1.0),
+            Duration::from_millis(200),
+        );
         let window = cubic.window();
         cubic.on_ack(seconds(2.0), &acked, &limited(&cubic));
         assert_eq!(cubic.window(), window);
         // In a slow start after a timeout.
-        cubic.on_congestion(seconds(2.0), CongestionEvent::Timeout { repeated: false }, &Sender { in_flight: 0, ..sender(window) });
+        cubic.on_congestion(
+            seconds(2.0),
+            CongestionEvent::Timeout { repeated: false },
+            &Sender {
+                in_flight: 0,
+                ..sender(window)
+            },
+        );
         cubic.on_recovered(seconds(2.0), false);
         cubic.on_ack(seconds(3.0), &acked, &limited(&cubic));
         assert_eq!(cubic.window(), 1000);
@@ -641,8 +879,15 @@ mod tests {
 
     #[test]
     fn only_acknowledgments_that_move_on_make_the_window_grow_by_what_they_deliver() {
-        let reported = RateSample { delivered: 3000, ..RateSample::default() };
-        let moved_on = RateSample { delivered: 1000, acked: 4000, ..RateSample::default() };
+        let reported = RateSample {
+            delivered: 3000,
+            ..RateSample::default()
+        };
+        let moved_on = RateSample {
+            delivered: 1000,
+            acked: 4000,
+            ..RateSample::default()
+        };
         // In the first slow start.
         let mut cubic = Cubic::new(MSS);
         cubic.on_ack(Instant::ZERO, &reported, &sender(10_000));
@@ -650,7 +895,14 @@ mod tests {
         cubic.on_ack(Instant::ZERO, &moved_on, &sender(10_000));
         assert_eq!(cubic.window(), 11_000);
         // In a slow start after a timeout.
-        cubic.on_congestion(Instant::ZERO, CongestionEvent::Timeout { repeated: false }, &Sender { in_flight: 0, ..sender(11_000) });
+        cubic.on_congestion(
+            Instant::ZERO,
+            CongestionEvent::Timeout { repeated: false },
+            &Sender {
+                in_flight: 0,
+                ..sender(11_000)
+            },
+        );
         cubic.on_recovered(Instant::ZERO, false);
         cubic.on_ack(Instant::ZERO, &reported, &sender(1000));
         assert_eq!(cubic.window(), 1000);
@@ -661,7 +913,11 @@ mod tests {
         cubic.on_ack(Instant::ZERO, &reported, &sender(70_000));
         assert!(cubic.stage.is_none());
         cubic.on_ack(Instant::ZERO, &moved_on, &sender(70_000));
-        assert_eq!(cubic.stage.unwrap().reno.round(), 70_008.0, "0.53 packets for a window, and a seventieth of a window");
+        assert_eq!(
+            cubic.stage.unwrap().reno.round(),
+            70_008.0,
+            "0.53 packets for a window, and a seventieth of a window"
+        );
     }
 
     #[test]
@@ -673,7 +929,12 @@ mod tests {
         let mut idle = reduced();
         let paused = flow(&mut idle, Instant::ZERO, seconds(1.0), rtt);
         idle.on_idle(paused + Duration::from_secs(10), Duration::from_secs(10));
-        flow(&mut idle, paused + Duration::from_secs(10), seconds(12.0), rtt);
+        flow(
+            &mut idle,
+            paused + Duration::from_secs(10),
+            seconds(12.0),
+            rtt,
+        );
         assert_eq!(idle.window(), steady.window());
         assert_eq!(idle.stage.unwrap().began, seconds(10.0));
         // Ten seconds of acknowledgments for a window that is not used: the same.
@@ -681,10 +942,27 @@ mod tests {
         let paused = flow(&mut held, Instant::ZERO, seconds(1.0), rtt);
         for tenth in 0..100 {
             let now = paused + Duration::from_millis(100 * tenth);
-            let sample = RateSample { delivered: MSS, acked: MSS, ..RateSample::default() };
-            held.on_ack(now, &sample, &Sender { window_limited: false, smoothed_rtt: Some(rtt), ..sender(MSS) });
+            let sample = RateSample {
+                delivered: MSS,
+                acked: MSS,
+                ..RateSample::default()
+            };
+            held.on_ack(
+                now,
+                &sample,
+                &Sender {
+                    window_limited: false,
+                    smoothed_rtt: Some(rtt),
+                    ..sender(MSS)
+                },
+            );
         }
-        flow(&mut held, paused + Duration::from_secs(10), seconds(12.0), rtt);
+        flow(
+            &mut held,
+            paused + Duration::from_secs(10),
+            seconds(12.0),
+            rtt,
+        );
         assert_eq!(held.window(), steady.window());
         // What an idle time shorter than that would have left of the curve's time is all it
         // takes away.
@@ -698,7 +976,10 @@ mod tests {
     fn a_window_that_idles_for_minutes_shrinks() {
         let mut cubic = reduced();
         cubic.on_idle(seconds(700.0), Duration::from_secs(700));
-        assert_eq!((cubic.window(), cubic.slow_start_threshold()), (17_500, 70_000));
+        assert_eq!(
+            (cubic.window(), cubic.slow_start_threshold()),
+            (17_500, 70_000)
+        );
     }
 
     /// A first slow start, a round trip at a time.
@@ -710,7 +991,11 @@ mod tests {
 
     impl Start {
         fn new(paced: bool) -> Start {
-            Start { cubic: Cubic::new(MSS), delivered: 0, paced }
+            Start {
+                cubic: Cubic::new(MSS),
+                delivered: 0,
+                paced,
+            }
         }
 
         /// A flight of `packets` packets, sent at once, is acknowledged packet by packet,
@@ -732,12 +1017,18 @@ mod tests {
                 rtt: Some(Duration::from_millis(rtt)),
                 ..RateSample::default()
             };
-            let sender = Sender { delivered: self.delivered, paced: self.paced, ..sender(self.cubic.window()) };
+            let sender = Sender {
+                delivered: self.delivered,
+                paced: self.paced,
+                ..sender(self.cubic.window())
+            };
             self.cubic.on_ack(Instant::ZERO, &sample, &sender);
         }
 
         fn conservative(&self) -> bool {
-            self.cubic.start.is_some_and(|start| start.conservative.is_some())
+            self.cubic
+                .start
+                .is_some_and(|start| start.conservative.is_some())
         }
     }
 
@@ -774,7 +1065,10 @@ mod tests {
         for _ in 0..72 {
             start.one(sent_at, 57);
         }
-        assert_eq!((start.cubic.window(), start.cubic.slow_start_threshold()), (88_000 + 72 * 250, u32::MAX));
+        assert_eq!(
+            (start.cubic.window(), start.cubic.slow_start_threshold()),
+            (88_000 + 72 * 250, u32::MAX)
+        );
     }
 
     #[test]
@@ -802,7 +1096,10 @@ mod tests {
         assert!(!rounds(8, 11), "an eighth of 8 ms is too little to tell");
         assert!(rounds(8, 12));
         assert!(!rounds(400, 415));
-        assert!(rounds(400, 416), "an eighth of 400 ms is more than it takes");
+        assert!(
+            rounds(400, 416),
+            "an eighth of 400 ms is more than it takes"
+        );
     }
 
     #[test]
@@ -841,28 +1138,59 @@ mod tests {
         // Congestion avoidance on a curve that flattens here.
         start.one(sent_at, 60);
         let stage = start.cubic.stage.unwrap();
-        assert_eq!((start.cubic.peak, stage.to_peak, start.cubic.prior), (Some(f64::from(window)), 0.0, window));
+        assert_eq!(
+            (start.cubic.peak, stage.to_peak, start.cubic.prior),
+            (Some(f64::from(window)), 0.0, window)
+        );
         assert!(start.cubic.window() < window + MSS);
     }
 
     #[test]
     fn an_acknowledgment_adds_at_most_eight_packets_to_a_window_that_is_sent_in_bursts() {
-        let acked = RateSample { delivered: 20_000, acked: 20_000, ..RateSample::default() };
+        let acked = RateSample {
+            delivered: 20_000,
+            acked: 20_000,
+            ..RateSample::default()
+        };
         let mut cubic = Cubic::new(MSS);
-        cubic.on_ack(Instant::ZERO, &acked, &Sender { paced: false, ..sender(10_000) });
+        cubic.on_ack(
+            Instant::ZERO,
+            &acked,
+            &Sender {
+                paced: false,
+                ..sender(10_000)
+            },
+        );
         assert_eq!(cubic.window(), 18_000);
         let mut cubic = Cubic::new(MSS);
-        cubic.on_ack(Instant::ZERO, &acked, &Sender { paced: true, ..sender(10_000) });
+        cubic.on_ack(
+            Instant::ZERO,
+            &acked,
+            &Sender {
+                paced: true,
+                ..sender(10_000)
+            },
+        );
         assert_eq!(cubic.window(), 30_000);
     }
 
     #[test]
     fn later_slow_starts_take_no_notice_of_the_round_trip_time() {
         let mut start = started();
-        let lost = Sender { in_flight: 0, ..sender(80_000) };
-        start.cubic.on_congestion(Instant::ZERO, CongestionEvent::Timeout { repeated: false }, &lost);
+        let lost = Sender {
+            in_flight: 0,
+            ..sender(80_000)
+        };
+        start.cubic.on_congestion(
+            Instant::ZERO,
+            CongestionEvent::Timeout { repeated: false },
+            &lost,
+        );
         start.cubic.on_recovered(Instant::ZERO, false);
-        assert_eq!((start.cubic.window(), start.cubic.slow_start_threshold()), (1000, 56_000));
+        assert_eq!(
+            (start.cubic.window(), start.cubic.slow_start_threshold()),
+            (1000, 56_000)
+        );
         assert!(start.cubic.start.is_none());
         // Round trips of 50 ms, then of 90 ms: the window doubles all the same, in bursts
         // of any size, up to the threshold.
@@ -873,8 +1201,19 @@ mod tests {
         start.round(8, 50);
         start.round(16, 90);
         assert_eq!(start.cubic.window(), 32_000);
-        let sample = RateSample { delivered: 20_000, acked: 20_000, ..RateSample::default() };
-        start.cubic.on_ack(Instant::ZERO, &sample, &Sender { paced: false, ..sender(32_000) });
+        let sample = RateSample {
+            delivered: 20_000,
+            acked: 20_000,
+            ..RateSample::default()
+        };
+        start.cubic.on_ack(
+            Instant::ZERO,
+            &sample,
+            &Sender {
+                paced: false,
+                ..sender(32_000)
+            },
+        );
         assert_eq!(start.cubic.window(), 52_000);
     }
 }

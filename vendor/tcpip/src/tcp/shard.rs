@@ -27,7 +27,10 @@ pub(crate) struct ConnId {
 
 impl ConnId {
     /// The number of no connection.
-    pub const NONE: ConnId = ConnId { index: u32::MAX, generation: 0 };
+    pub const NONE: ConnId = ConnId {
+        index: u32::MAX,
+        generation: 0,
+    };
 }
 
 enum Slot {
@@ -53,17 +56,26 @@ impl Slab {
             Some(index) => {
                 let slot = &mut self.slots[index as usize];
                 slot.1 = Slot::Full(conn);
-                ConnId { index, generation: slot.0 }
+                ConnId {
+                    index,
+                    generation: slot.0,
+                }
             }
             None => {
                 self.slots.push((0, Slot::Full(conn)));
-                ConnId { index: self.slots.len() as u32 - 1, generation: 0 }
+                ConnId {
+                    index: self.slots.len() as u32 - 1,
+                    generation: 0,
+                }
             }
         }
     }
 
     fn slot(&mut self, id: ConnId) -> Option<&mut Slot> {
-        self.slots.get_mut(id.index as usize).filter(|slot| slot.0 == id.generation).map(|slot| &mut slot.1)
+        self.slots
+            .get_mut(id.index as usize)
+            .filter(|slot| slot.0 == id.generation)
+            .map(|slot| &mut slot.1)
     }
 
     /// Takes the connection out of its place, which stays its own.
@@ -80,7 +92,9 @@ impl Slab {
 
     /// Puts a connection back into its place.
     fn put(&mut self, id: ConnId, conn: Box<Tcb>) {
-        let slot = self.slot(id).expect("the place of a connection that is out");
+        let slot = self
+            .slot(id)
+            .expect("the place of a connection that is out");
         debug_assert!(matches!(slot, Slot::Out));
         *slot = Slot::Full(conn);
     }
@@ -155,7 +169,8 @@ impl Alarm {
 
     /// Wakes everyone who watches.
     pub fn ring(&self) {
-        let wakers = std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
+        let wakers =
+            std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
         for waker in wakers {
             waker.wake();
         }
@@ -182,19 +197,25 @@ impl Deref for ShardGuard<'_> {
     type Target = Shard;
 
     fn deref(&self) -> &Shard {
-        self.shard.as_ref().expect("the lock is held until the guard is dropped")
+        self.shard
+            .as_ref()
+            .expect("the lock is held until the guard is dropped")
     }
 }
 
 impl DerefMut for ShardGuard<'_> {
     fn deref_mut(&mut self) -> &mut Shard {
-        self.shard.as_mut().expect("the lock is held until the guard is dropped")
+        self.shard
+            .as_mut()
+            .expect("the lock is held until the guard is dropped")
     }
 }
 
 impl Drop for ShardGuard<'_> {
     fn drop(&mut self) {
-        let Some(shard) = self.shard.take() else { return };
+        let Some(shard) = self.shard.take() else {
+            return;
+        };
         let next = shard.wheel.next().unwrap_or(u64::MAX);
         let before = self.cell.next_timer.swap(next, Ordering::AcqRel);
         // Nobody is woken while the lock is held.
@@ -207,12 +228,24 @@ impl Drop for ShardGuard<'_> {
 
 impl ShardCell {
     pub fn new(key: Key, now: Instant, alarm: Arc<Alarm>) -> ShardCell {
-        let shard = Shard { slab: Slab::default(), table: HashMap::with_hasher(key), timewait: HashMap::with_hasher(key), wheel: Wheel::new(now.as_nanos()) };
-        ShardCell { lock: Mutex::new(shard), next_timer: AtomicU64::new(u64::MAX), alarm }
+        let shard = Shard {
+            slab: Slab::default(),
+            table: HashMap::with_hasher(key),
+            timewait: HashMap::with_hasher(key),
+            wheel: Wheel::new(now.as_nanos()),
+        };
+        ShardCell {
+            lock: Mutex::new(shard),
+            next_timer: AtomicU64::new(u64::MAX),
+            alarm,
+        }
     }
 
     pub fn lock(&self) -> ShardGuard<'_> {
-        ShardGuard { shard: Some(self.lock.lock().unwrap_or_else(PoisonError::into_inner)), cell: self }
+        ShardGuard {
+            shard: Some(self.lock.lock().unwrap_or_else(PoisonError::into_inner)),
+            cell: self,
+        }
     }
 
     /// The moment at which the shard has something to do on its own, if there is one.
@@ -223,8 +256,6 @@ impl ShardCell {
         }
     }
 }
-
-
 
 impl Shard {
     /// Gives a new connection its place and hands segments for its two ends to it.
@@ -288,14 +319,20 @@ impl Shard {
                             marks: Marks::of(&conn),
                         };
                         self.timewait.insert(conn.tuple, record);
-                        self.wheel.insert(expires.as_nanos(), Timer::TimeWait(conn.tuple));
+                        self.wheel
+                            .insert(expires.as_nanos(), Timer::TimeWait(conn.tuple));
                     }
                     conn.retire(context);
                 }
                 if !conn.owned {
                     conn.rcv.clear(&context.inner.memory);
                     if let Some(order) = conn.let_go.take() {
-                        context.inner.let_go.lock().unwrap_or_else(PoisonError::into_inner).remove(&order);
+                        context
+                            .inner
+                            .let_go
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .remove(&order);
                     }
                     self.slab.release(id);
                     context.inner.connections.fetch_sub(1, Ordering::Relaxed);
@@ -319,7 +356,9 @@ impl Shard {
     /// Only a moment before all of those goes into the wheel, so a timer that lies far ahead
     /// waits in it once, however often the nearer ones come and go.
     fn schedule(&mut self, conn: &mut Tcb) {
-        let Some(earliest) = conn.timers.earliest() else { return };
+        let Some(earliest) = conn.timers.earliest() else {
+            return;
+        };
         let at = earliest.as_nanos();
         if conn.wheel.first().is_some_and(|waiting| *waiting <= at) {
             return;
@@ -343,12 +382,15 @@ impl Shard {
     /// The timer of a connection that lingers has fired: the connection is forgotten, or
     /// waits on if a FIN that was sent again has started its wait anew.
     pub fn linger(&mut self, tuple: &Tuple, now: Instant) {
-        let Some(record) = self.timewait.get(tuple) else { return };
+        let Some(record) = self.timewait.get(tuple) else {
+            return;
+        };
         if record.expires <= now {
             self.timewait.remove(tuple);
         } else {
             let expires = record.expires;
-            self.wheel.insert(expires.as_nanos(), Timer::TimeWait(*tuple));
+            self.wheel
+                .insert(expires.as_nanos(), Timer::TimeWait(*tuple));
         }
     }
 
@@ -373,14 +415,26 @@ mod tests {
     }
 
     fn conn(now: Instant) -> Tcb {
-        let tuple = Tuple { local: "10.0.0.1:80".parse().unwrap(), remote: "10.0.0.2:40000".parse().unwrap() };
-        Tcb::new(tuple, State::Established, TcpOptions::default(), 1, 1500, now)
+        let tuple = Tuple {
+            local: "10.0.0.1:80".parse().unwrap(),
+            remote: "10.0.0.2:40000".parse().unwrap(),
+        };
+        Tcb::new(
+            tuple,
+            State::Established,
+            TcpOptions::default(),
+            1,
+            1500,
+            now,
+        )
     }
 
     /// Hands the connection what the wheel fires by `now`, as a shard does.
     fn fire(shard: &mut Shard, conn: &mut Tcb, now: Instant) {
         for timer in shard.expire(now) {
-            let Timer::Conn(_, at) = timer else { panic!("{timer:?}") };
+            let Timer::Conn(_, at) = timer else {
+                panic!("{timer:?}")
+            };
             if let Some(place) = conn.wheel.iter().position(|waiting| *waiting == at) {
                 conn.wheel.remove(place);
             }
@@ -405,7 +459,10 @@ mod tests {
             shard.schedule(&mut conn);
         }
         assert_eq!(shard.wheel.len(), 1, "the keepalive and nothing else");
-        assert_eq!(&conn.wheel[..], [(start + Duration::from_secs(7200)).as_nanos()]);
+        assert_eq!(
+            &conn.wheel[..],
+            [(start + Duration::from_secs(7200)).as_nanos()]
+        );
     }
 
     #[test]

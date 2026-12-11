@@ -13,9 +13,14 @@ use tcpip::buffer::Pool;
 use tcpip::drive::{Read, Write};
 use tcpip::tcp::{Keepalive, State};
 use tcpip::wire::tcp::Flags;
-use tcpip::{Answer, Clock, Data, Datagram, Error, Interface, ListenOptions, Local, Port, Received, Route, Stack, TcpOptions, TcpStream, Transmit, UdpOptions};
+use tcpip::{
+    Answer, Clock, Data, Datagram, Error, Interface, ListenOptions, Local, Port, Received, Route,
+    Stack, TcpOptions, TcpStream, Transmit, UdpOptions,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener as KernelListener, TcpStream as KernelStream, UdpSocket as KernelUdp};
+use tokio::net::{
+    TcpListener as KernelListener, TcpStream as KernelStream, UdpSocket as KernelUdp,
+};
 use xtun::{Reader, Tun, Writer};
 
 /// Whether the system is Linux, which names its interfaces as it is told.
@@ -62,7 +67,9 @@ struct Segment {
 impl Late {
     /// Notes a frame that reaches the stack.
     fn saw(&self, frame: &[u8]) {
-        let Some(segment) = segment(frame) else { return };
+        let Some(segment) = segment(frame) else {
+            return;
+        };
         let after = |a: u32, b: u32| (a.wrapping_sub(b) as i32) > 0;
         let mut flows = self.flows.lock().unwrap();
         let index = match flows.iter().position(|(ports, _)| *ports == segment.ports) {
@@ -73,9 +80,13 @@ impl Late {
             }
         };
         let arrived = &mut flows[index].1;
-        let without_data = segment.len == 0 && segment.flags.0 & (Flags::SYN.0 | Flags::FIN.0 | Flags::RST.0) == 0;
+        let without_data =
+            segment.len == 0 && segment.flags.0 & (Flags::SYN.0 | Flags::FIN.0 | Flags::RST.0) == 0;
         let behind_data = without_data && arrived.end.is_some_and(|end| after(end, segment.seq));
-        let older = segment.timestamp.zip(arrived.newest).is_some_and(|(timestamp, newest)| after(newest.wrapping_sub(1), timestamp));
+        let older = segment
+            .timestamp
+            .zip(arrived.newest)
+            .is_some_and(|(timestamp, newest)| after(newest.wrapping_sub(1), timestamp));
         if behind_data || older {
             self.count.fetch_add(1, Ordering::Relaxed);
         }
@@ -113,8 +124,16 @@ fn segment(packet: &[u8]) -> Option<Segment> {
         _ => return None,
     };
     let header = tcp::Header::parse(payload).ok()?;
-    let timestamp = tcp::Options::parse(&payload[tcp::HEADER_LEN..header.header_len]).timestamp.map(|(value, _)| value);
-    Some(Segment { ports: (header.src_port, header.dst_port), seq: header.seq, len: (payload.len() - header.header_len) as u32, flags: header.flags, timestamp })
+    let timestamp = tcp::Options::parse(&payload[tcp::HEADER_LEN..header.header_len])
+        .timestamp
+        .map(|(value, _)| value);
+    Some(Segment {
+        ports: (header.src_port, header.dst_port),
+        seq: header.seq,
+        len: (payload.len() - header.header_len) as u32,
+        flags: header.flags,
+        timestamp,
+    })
 }
 
 /// A reader that loses frames, and notes the segments of those it hands over.
@@ -124,7 +143,12 @@ struct FaultyReader(Reader, Faults);
 struct FaultyWriter(Writer, Faults);
 
 impl Read for FaultyReader {
-    fn poll_read(&mut self, cx: &mut Context<'_>, port: &Port, clock: &Clock) -> Poll<io::Result<usize>> {
+    fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        port: &Port,
+        clock: &Clock,
+    ) -> Poll<io::Result<usize>> {
         let mut batch = std::task::ready!(self.0.poll_recv(cx))?;
         let count = batch.len();
         let (every, counted, late) = (self.1.lose_in, &self.1.counted.0, &self.1.late);
@@ -138,8 +162,19 @@ impl Read for FaultyReader {
             late.saw(frame.data());
             let (checksum, gso) = (frame.checksum(), frame.gso());
             Some(match frame.block_len() {
-                Some(memory) if !Pool::worth_copying(frame.data().len(), memory) => Received { data: Data::Owned { bytes: frame.into_owned().into(), memory }, checksum, gso },
-                _ => Received { data: Data::Borrowed(frame.into_data()), checksum, gso },
+                Some(memory) if !Pool::worth_copying(frame.data().len(), memory) => Received {
+                    data: Data::Owned {
+                        bytes: frame.into_owned().into(),
+                        memory,
+                    },
+                    checksum,
+                    gso,
+                },
+                _ => Received {
+                    data: Data::Borrowed(frame.into_data()),
+                    checksum,
+                    gso,
+                },
             })
         });
         port.input(clock.now(), frames);
@@ -153,9 +188,15 @@ impl Write for FaultyWriter {
     }
 
     fn write(&mut self, packets: &[Transmit<'_>]) -> io::Result<()> {
-        let Some(every) = self.1.lose_out else { return Write::write(&mut self.0, packets) };
+        let Some(every) = self.1.lose_out else {
+            return Write::write(&mut self.0, packets);
+        };
         let counted = &self.1.counted.1;
-        let kept: Vec<Transmit<'_>> = packets.iter().filter(|_| !(counted.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(every)).copied().collect();
+        let kept: Vec<Transmit<'_>> = packets
+            .iter()
+            .filter(|_| !(counted.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(every))
+            .copied()
+            .collect();
         Write::write(&mut self.0, &kept)
     }
 }
@@ -189,40 +230,90 @@ impl Net {
 
     /// The same, with `writers` tasks that write to each queue of the device at the same
     /// time: the one that drives the queue's port, and the others with a writer of their own.
-    async fn with_writers(subnet: u8, v6: bool, offload: bool, faults: Faults, writers: usize) -> Net {
+    async fn with_writers(
+        subnet: u8,
+        v6: bool,
+        offload: bool,
+        faults: Faults,
+        writers: usize,
+    ) -> Net {
         let (kernel, ours, prefix): (IpAddr, IpAddr, u8) = if v6 {
-            (format!("fd88:{subnet:x}::1").parse().unwrap(), format!("fd88:{subnet:x}::2").parse().unwrap(), 64)
+            (
+                format!("fd88:{subnet:x}::1").parse().unwrap(),
+                format!("fd88:{subnet:x}::2").parse().unwrap(),
+                64,
+            )
         } else {
-            (format!("10.88.{subnet}.1").parse().unwrap(), format!("10.88.{subnet}.2").parse().unwrap(), 24)
+            (
+                format!("10.88.{subnet}.1").parse().unwrap(),
+                format!("10.88.{subnet}.2").parse().unwrap(),
+                24,
+            )
         };
         // An MTU of 1500, which the sizes of the tests count with, whatever the system's default:
         // Windows gives a Wintun adapter a far larger one.
-        let builder = Tun::builder().mtu(1500).address(format!("{kernel}/{prefix}").parse().unwrap()).offload(offload);
+        let builder = Tun::builder()
+            .mtu(1500)
+            .address(format!("{kernel}/{prefix}").parse().unwrap())
+            .offload(offload);
         // A name of its own for each: the interface of an earlier call lives until the tasks
         // that drive it have ended.
-        let builder = if LINUX { builder.name(format!("tcpip{subnet}v{}", if v6 { 6 } else { 4 })) } else { builder };
+        let builder = if LINUX {
+            builder.name(format!("tcpip{subnet}v{}", if v6 { 6 } else { 4 }))
+        } else {
+            builder
+        };
         // On Windows the interface is a Wintun adapter, with the `wintun.dll` the environment
         // points at.
         #[cfg(windows)]
-        let builder = builder.wintun(std::env::var_os("XTUN_WINTUN").expect("XTUN_WINTUN names wintun.dll"));
-        let (device, queues) = builder.build().expect("an interface: these tests run as root");
+        let builder =
+            builder.wintun(std::env::var_os("XTUN_WINTUN").expect("XTUN_WINTUN names wintun.dll"));
+        let (device, queues) = builder
+            .build()
+            .expect("an interface: these tests run as root");
         let clock = Clock::real();
-        let stack = Stack::builder([subnet; 32]).clock(clock.clone()).build(clock.now());
+        let stack = Stack::builder([subnet; 32])
+            .clock(clock.clone())
+            .build(clock.now());
         let mtu = device.mtu().unwrap() as usize;
-        let interface = stack.add_interface(Interface::ip().mtu(mtu).ports(queues.len()).offload(tcpip::xtun::offload(&device))).unwrap();
-        interface.add_address(format!("{ours}/{prefix}").parse().unwrap()).unwrap();
+        let interface = stack
+            .add_interface(
+                Interface::ip()
+                    .mtu(mtu)
+                    .ports(queues.len())
+                    .offload(tcpip::xtun::offload(&device)),
+            )
+            .unwrap();
+        interface
+            .add_address(format!("{ours}/{prefix}").parse().unwrap())
+            .unwrap();
         let everything = if v6 { "::/0" } else { "0.0.0.0/0" };
-        stack.add_route(everything.parse().unwrap(), Route::through(&interface)).unwrap();
+        stack
+            .add_route(everything.parse().unwrap(), Route::through(&interface))
+            .unwrap();
         let mut tasks = Vec::new();
         for (index, queue) in queues.into_iter().enumerate() {
             let (reader, writer) = queue.split().unwrap();
             let port = interface.port(index);
             for _ in 1..writers {
-                tasks.push(tokio::spawn(tcpip::output(port.clone(), FaultyWriter(writer.try_clone().unwrap(), faults.clone()))));
+                tasks.push(tokio::spawn(tcpip::output(
+                    port.clone(),
+                    FaultyWriter(writer.try_clone().unwrap(), faults.clone()),
+                )));
             }
-            tasks.push(tokio::spawn(tcpip::drive(port, FaultyReader(reader, faults.clone()), FaultyWriter(writer, faults.clone()))));
+            tasks.push(tokio::spawn(tcpip::drive(
+                port,
+                FaultyReader(reader, faults.clone()),
+                FaultyWriter(writer, faults.clone()),
+            )));
         }
-        let net = Net { stack, kernel, ours, _device: device, tasks };
+        let net = Net {
+            stack,
+            kernel,
+            ours,
+            _device: device,
+            tasks,
+        };
         net.wait_until_packets_arrive().await;
         net
     }
@@ -233,11 +324,17 @@ impl Net {
     async fn wait_until_packets_arrive(&self) {
         let kernel = self.kernel_udp().await;
         let to = kernel.local_addr().unwrap();
-        let socket = self.stack.udp_bind(Local::Port(0), UdpOptions::default()).unwrap();
+        let socket = self
+            .stack
+            .udp_bind(Local::Port(0), UdpOptions::default())
+            .unwrap();
         let mut buffer = [0u8; 16];
         for _ in 0..240 {
             socket.send_to("ready?".into(), to).await.unwrap();
-            if tokio::time::timeout(Duration::from_millis(250), kernel.recv(&mut buffer)).await.is_ok() {
+            if tokio::time::timeout(Duration::from_millis(250), kernel.recv(&mut buffer))
+                .await
+                .is_ok()
+            {
                 return;
             }
         }
@@ -277,7 +374,11 @@ impl Net {
     /// A connection from the kernel to a listener of the stack.
     async fn kernel_connect(&self, port: u16) -> io::Result<KernelStream> {
         for _ in 0..50 {
-            let socket = if self.kernel.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+            let socket = if self.kernel.is_ipv4() {
+                tokio::net::TcpSocket::new_v4()?
+            } else {
+                tokio::net::TcpSocket::new_v6()?
+            };
             if socket.bind(SocketAddr::new(self.kernel, 0)).is_ok() {
                 return socket.connect(SocketAddr::new(self.ours, port)).await;
             }
@@ -296,7 +397,11 @@ fn pattern(seed: u8, offset: usize, out: &mut [u8]) {
 }
 
 /// Writes `len` bytes of a pattern and finishes.
-async fn write_pattern(mut stream: impl AsyncWriteExt + Unpin, seed: u8, len: usize) -> io::Result<()> {
+async fn write_pattern(
+    mut stream: impl AsyncWriteExt + Unpin,
+    seed: u8,
+    len: usize,
+) -> io::Result<()> {
     let mut buffer = vec![0u8; 64 << 10];
     let mut written = 0;
     while written < len {
@@ -309,7 +414,11 @@ async fn write_pattern(mut stream: impl AsyncWriteExt + Unpin, seed: u8, len: us
 }
 
 /// Reads to the end and checks that what came is `len` bytes of a pattern.
-async fn read_pattern(mut stream: impl AsyncReadExt + Unpin, seed: u8, len: usize) -> io::Result<()> {
+async fn read_pattern(
+    mut stream: impl AsyncReadExt + Unpin,
+    seed: u8,
+    len: usize,
+) -> io::Result<()> {
     let mut buffer = vec![0u8; 64 << 10];
     let mut expected = vec![0u8; 64 << 10];
     let mut read = 0;
@@ -319,7 +428,10 @@ async fn read_pattern(mut stream: impl AsyncReadExt + Unpin, seed: u8, len: usiz
             break;
         }
         pattern(seed, read, &mut expected[..piece]);
-        assert!(buffer[..piece] == expected[..piece], "the bytes from {read} on are not the ones that were written");
+        assert!(
+            buffer[..piece] == expected[..piece],
+            "the bytes from {read} on are not the ones that were written"
+        );
         read += piece;
     }
     assert_eq!(read, len, "the stream ended early or late");
@@ -338,7 +450,11 @@ async fn exchange(kernel: KernelStream, stream: TcpStream, up: usize, down: usiz
         tokio::spawn(read_pattern(kernel_read, 2, down)),
     ];
     for task in tasks {
-        tokio::time::timeout(Duration::from_secs(120), task).await.expect("the exchange finishes in time").unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(120), task)
+            .await
+            .expect("the exchange finishes in time")
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -348,14 +464,23 @@ async fn both_ways(subnet: u8, v6: bool, offload: bool, faults: Faults, size: us
     let late = faults.late.clone();
     let net = Net::new(subnet, v6, offload, faults).await;
     // The kernel dials, the stack listens.
-    let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+    let listener = net
+        .stack
+        .tcp_listen(Local::Port(7000), ListenOptions::default())
+        .unwrap();
     let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
     let (kernel, incoming) = (kernel.unwrap(), incoming.unwrap());
-    assert_eq!((incoming.peer_addr(), incoming.local_addr()), (kernel.local_addr().unwrap(), kernel.peer_addr().unwrap()));
+    assert_eq!(
+        (incoming.peer_addr(), incoming.local_addr()),
+        (kernel.local_addr().unwrap(), kernel.peer_addr().unwrap())
+    );
     exchange(kernel, incoming.accept().await.unwrap(), size, size).await;
     // The stack dials, the kernel listens.
     let (kernel_listener, addr) = net.kernel_listener().await;
-    let (stream, accepted) = tokio::join!(net.stack.tcp_connect(None, addr, TcpOptions::default()), kernel_listener.accept());
+    let (stream, accepted) = tokio::join!(
+        net.stack.tcp_connect(None, addr, TcpOptions::default()),
+        kernel_listener.accept()
+    );
     let (stream, (kernel, from)) = (stream.unwrap(), accepted.unwrap());
     assert_eq!(from, stream.local_addr().unwrap());
     exchange(kernel, stream, size, size).await;
@@ -382,12 +507,18 @@ async fn both_ways(subnet: u8, v6: bool, offload: bool, faults: Faults, size: us
     // and nothing arrives outside the windows the stack offered.
     let late = late.count.load(Ordering::Relaxed);
     let others = |(reason, count): &(tcpip::DropReason, u64)| match reason {
-        tcpip::DropReason::NotLocal | tcpip::DropReason::NoSocket | tcpip::DropReason::Duplicate | tcpip::DropReason::NoConnection => false,
+        tcpip::DropReason::NotLocal
+        | tcpip::DropReason::NoSocket
+        | tcpip::DropReason::Duplicate
+        | tcpip::DropReason::NoConnection => false,
         tcpip::DropReason::OutOfWindow => *count > late,
         _ => true,
     };
     let dropped: Vec<_> = net.stack.stats().drops().filter(others).collect();
-    assert!(dropped.is_empty(), "{dropped:?}, with {late} segments that came after segments made later");
+    assert!(
+        dropped.is_empty(),
+        "{dropped:?}, with {late} segments that came after segments made later"
+    );
     net
 }
 
@@ -412,17 +543,30 @@ async fn data_flows_both_ways_in_segments() {
 #[ignore = "creates interfaces: run as root with --ignored"]
 async fn data_gets_through_a_device_that_loses_packets() {
     for (subnet, offload) in [(3, false), (4, cfg!(target_os = "linux"))] {
-        let faults = Faults { lose_out: Some(97), lose_in: Some(89), ..Faults::default() };
+        let faults = Faults {
+            lose_out: Some(97),
+            lose_in: Some(89),
+            ..Faults::default()
+        };
         let net = Net::new(subnet, false, offload, faults.clone()).await;
-        let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+        let listener = net
+            .stack
+            .tcp_listen(Local::Port(7000), ListenOptions::default())
+            .unwrap();
         let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
         let stream = incoming.unwrap().accept().await.unwrap();
         // Where segments of 64 KiB cross the device, it takes more data for as many of
         // them to be lost.
         let size = if offload { 64 << 20 } else { 2 << 20 };
         exchange(kernel.unwrap(), stream, size, size).await;
-        let counted = (faults.counted.0.load(Ordering::Relaxed), faults.counted.1.load(Ordering::Relaxed));
-        assert!(counted.0 > 89 && counted.1 > 97, "{counted:?} frames came in and packets went out: too few for any to be lost");
+        let counted = (
+            faults.counted.0.load(Ordering::Relaxed),
+            faults.counted.1.load(Ordering::Relaxed),
+        );
+        assert!(
+            counted.0 > 89 && counted.1 > 97,
+            "{counted:?} frames came in and packets went out: too few for any to be lost"
+        );
     }
 }
 
@@ -430,14 +574,20 @@ async fn data_gets_through_a_device_that_loses_packets() {
 #[ignore = "creates interfaces: run as root with --ignored"]
 async fn many_connections_at_once() {
     let net = Net::new(5, false, false, Faults::default()).await;
-    let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+    let listener = net
+        .stack
+        .tcp_listen(Local::Port(7000), ListenOptions::default())
+        .unwrap();
     let accepting = tokio::spawn(async move {
         let mut tasks = Vec::new();
         for _ in 0..200 {
             let stream = listener.accept().await.unwrap().accept().await.unwrap();
             tasks.push(tokio::spawn(async move {
                 let (read, write) = stream.into_split();
-                let (read, wrote) = tokio::join!(read_pattern(read, 5, 100_000), write_pattern(write, 6, 50_000));
+                let (read, wrote) = tokio::join!(
+                    read_pattern(read, 5, 100_000),
+                    write_pattern(write, 6, 50_000)
+                );
                 read.and(wrote)
             }));
         }
@@ -450,12 +600,19 @@ async fn many_connections_at_once() {
         let kernel = net.kernel_connect(7000).await.unwrap();
         clients.push(tokio::spawn(async move {
             let (read, write) = kernel.into_split();
-            let (wrote, read) = tokio::join!(write_pattern(write, 5, 100_000), read_pattern(read, 6, 50_000));
+            let (wrote, read) = tokio::join!(
+                write_pattern(write, 5, 100_000),
+                read_pattern(read, 6, 50_000)
+            );
             wrote.and(read)
         }));
     }
     for client in clients {
-        tokio::time::timeout(Duration::from_secs(120), client).await.expect("every connection finishes").unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(120), client)
+            .await
+            .expect("every connection finishes")
+            .unwrap()
+            .unwrap();
     }
     accepting.await.unwrap();
     // Every connection has closed in both directions; those that closed first linger.
@@ -470,7 +627,10 @@ fn out_of_order() -> u64 {
     let counters = std::fs::read_to_string("/proc/net/netstat").unwrap();
     let mut lines = counters.lines().filter(|line| line.starts_with("TcpExt:"));
     let (names, values) = (lines.next().unwrap(), lines.next().unwrap());
-    let at = names.split_whitespace().position(|name| name == "TCPOFOQueue").unwrap();
+    let at = names
+        .split_whitespace()
+        .position(|name| name == "TCPOFOQueue")
+        .unwrap();
     values.split_whitespace().nth(at).unwrap().parse().unwrap()
 }
 
@@ -481,13 +641,21 @@ async fn several_tasks_write_to_the_device_at_once() {
         #[cfg(target_os = "linux")]
         let before = out_of_order();
         let net = Net::with_writers(subnet, false, offload, Faults::default(), 4).await;
-        let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+        let listener = net
+            .stack
+            .tcp_listen(Local::Port(7000), ListenOptions::default())
+            .unwrap();
         // The stack writes 4 MiB to each of 32 connections and reads 1 MiB from each.
         let mut exchanges = Vec::new();
         for _ in 0..32 {
             let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
             let stream = incoming.unwrap().accept().await.unwrap();
-            exchanges.push(tokio::spawn(exchange(kernel.unwrap(), stream, 1 << 20, 4 << 20)));
+            exchanges.push(tokio::spawn(exchange(
+                kernel.unwrap(),
+                stream,
+                1 << 20,
+                4 << 20,
+            )));
         }
         for exchange in exchanges {
             exchange.await.unwrap();
@@ -495,7 +663,11 @@ async fn several_tasks_write_to_the_device_at_once() {
         // The device loses nothing: what the stack writes to it from four tasks reaches the
         // kernel in the order in which each connection sent it.
         #[cfg(target_os = "linux")]
-        assert_eq!(out_of_order(), before, "segments reached the kernel before the ones in front of them");
+        assert_eq!(
+            out_of_order(),
+            before,
+            "segments reached the kernel before the ones in front of them"
+        );
         drop(net);
     }
 }
@@ -504,7 +676,10 @@ async fn several_tasks_write_to_the_device_at_once() {
 #[ignore = "creates interfaces: run as root with --ignored"]
 async fn each_end_may_close_first() {
     let net = Net::new(6, false, false, Faults::default()).await;
-    let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+    let listener = net
+        .stack
+        .tcp_listen(Local::Port(7000), ListenOptions::default())
+        .unwrap();
     // The stack finishes first; the kernel reads the end, writes on, and finishes.
     let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
     let (mut kernel, stream) = (kernel.unwrap(), incoming.unwrap().accept().await.unwrap());
@@ -515,9 +690,16 @@ async fn each_end_may_close_first() {
     assert_eq!(text, "from the stack");
     kernel.write_all(b"from the kernel").await.unwrap();
     kernel.shutdown().await.unwrap();
-    assert_eq!(&stream.recv().await.unwrap().unwrap()[..], b"from the kernel");
+    assert_eq!(
+        &stream.recv().await.unwrap().unwrap()[..],
+        b"from the kernel"
+    );
     assert_eq!(stream.recv().await.unwrap(), None);
-    assert_eq!(stream.info().state, State::TimeWait, "the end that finished first lingers");
+    assert_eq!(
+        stream.info().state,
+        State::TimeWait,
+        "the end that finished first lingers"
+    );
     // The kernel finishes first.
     let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
     let (mut kernel, stream) = (kernel.unwrap(), incoming.unwrap().accept().await.unwrap());
@@ -530,18 +712,27 @@ async fn each_end_may_close_first() {
     kernel.read_to_string(&mut text).await.unwrap();
     assert_eq!(text, "after the kernel's end");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(stream.info().state, State::Closed, "the end that finished last is done at once");
+    assert_eq!(
+        stream.info().state,
+        State::Closed,
+        "the end that finished last is done at once"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "creates interfaces: run as root with --ignored"]
 async fn resets_arrive_at_both_ends() {
     let net = Net::new(7, false, false, Faults::default()).await;
-    let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+    let listener = net
+        .stack
+        .tcp_listen(Local::Port(7000), ListenOptions::default())
+        .unwrap();
     // The kernel resets: a socket that is closed with a linger time of zero.
     let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
     let (kernel, stream) = (kernel.unwrap(), incoming.unwrap().accept().await.unwrap());
-    socket2::SockRef::from(&kernel).set_linger(Some(Duration::ZERO)).unwrap();
+    socket2::SockRef::from(&kernel)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
     drop(kernel);
     assert_eq!(stream.recv().await.err(), Some(Error::ConnectionReset));
     // The stack resets.
@@ -549,11 +740,30 @@ async fn resets_arrive_at_both_ends() {
     let (mut kernel, stream) = (kernel.unwrap(), incoming.unwrap().accept().await.unwrap());
     stream.abort();
     let mut buffer = [0u8; 16];
-    assert_eq!(kernel.read(&mut buffer).await.err().map(|error| error.kind()), Some(io::ErrorKind::ConnectionReset));
+    assert_eq!(
+        kernel
+            .read(&mut buffer)
+            .await
+            .err()
+            .map(|error| error.kind()),
+        Some(io::ErrorKind::ConnectionReset)
+    );
     // Nobody listens: each end is refused by the other.
-    assert_eq!(net.kernel_connect(7001).await.err().map(|error| error.kind()), Some(io::ErrorKind::ConnectionRefused));
+    assert_eq!(
+        net.kernel_connect(7001)
+            .await
+            .err()
+            .map(|error| error.kind()),
+        Some(io::ErrorKind::ConnectionRefused)
+    );
     let closed = SocketAddr::new(net.kernel, 9);
-    assert_eq!(net.stack.tcp_connect(None, closed, TcpOptions::default()).await.err(), Some(Error::ConnectionRefused));
+    assert_eq!(
+        net.stack
+            .tcp_connect(None, closed, TcpOptions::default())
+            .await
+            .err(),
+        Some(Error::ConnectionRefused)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -562,7 +772,10 @@ async fn a_reader_that_stops_reading_stops_the_writer() {
     let net = Net::new(8, false, false, Faults::default()).await;
     // The kernel does not read: the stack fills the kernel's buffers and its own, then waits.
     let (kernel_listener, addr) = net.kernel_listener().await;
-    let (stream, accepted) = tokio::join!(net.stack.tcp_connect(None, addr, TcpOptions::default()), kernel_listener.accept());
+    let (stream, accepted) = tokio::join!(
+        net.stack.tcp_connect(None, addr, TcpOptions::default()),
+        kernel_listener.accept()
+    );
     let (stream, (kernel, _)) = (stream.unwrap(), accepted.unwrap());
     let (stack_read, stack_write) = stream.into_split();
     let size = 32 << 20;
@@ -570,14 +783,23 @@ async fn a_reader_that_stops_reading_stops_the_writer() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!writing.is_finished());
     let info = stack_read.stream().info();
-    assert!(info.peer_window < info.mss, "the kernel's window has no room for a segment: {info:?}");
+    assert!(
+        info.peer_window < info.mss,
+        "the kernel's window has no room for a segment: {info:?}"
+    );
     assert!(info.send_queued > 0);
     // The kernel reads: everything arrives.
-    tokio::time::timeout(Duration::from_secs(120), read_pattern(kernel, 3, size)).await.expect("the transfer finishes").unwrap();
+    tokio::time::timeout(Duration::from_secs(120), read_pattern(kernel, 3, size))
+        .await
+        .expect("the transfer finishes")
+        .unwrap();
     writing.await.unwrap().unwrap();
 
     // The other way round: the stack does not read.
-    let listener = net.stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+    let listener = net
+        .stack
+        .tcp_listen(Local::Port(7000), ListenOptions::default())
+        .unwrap();
     let (kernel, incoming) = tokio::join!(net.kernel_connect(7000), listener.accept());
     let (kernel, stream) = (kernel.unwrap(), incoming.unwrap().accept().await.unwrap());
     let writing = tokio::spawn(write_pattern(kernel, 4, size));
@@ -587,9 +809,19 @@ async fn a_reader_that_stops_reading_stops_the_writer() {
     // segments (RFC 9293, section 3.8.6.2.1) leaves less than one in it rather than filling it
     // to the last byte.
     let info = stream.info();
-    assert!(info.window < info.mss, "the stack's window has room for a segment: {info:?}");
-    assert!(net.stack.memory_used() <= 8 << 20, "{} bytes are held for a reader that does not read", net.stack.memory_used());
-    tokio::time::timeout(Duration::from_secs(120), read_pattern(stream, 4, size)).await.expect("the transfer finishes").unwrap();
+    assert!(
+        info.window < info.mss,
+        "the stack's window has room for a segment: {info:?}"
+    );
+    assert!(
+        net.stack.memory_used() <= 8 << 20,
+        "{} bytes are held for a reader that does not read",
+        net.stack.memory_used()
+    );
+    tokio::time::timeout(Duration::from_secs(120), read_pattern(stream, 4, size))
+        .await
+        .expect("the transfer finishes")
+        .unwrap();
     writing.await.unwrap().unwrap();
 }
 
@@ -598,8 +830,18 @@ async fn a_reader_that_stops_reading_stops_the_writer() {
 async fn keepalives_are_answered_by_the_kernel() {
     let net = Net::new(9, false, false, Faults::default()).await;
     let (kernel_listener, addr) = net.kernel_listener().await;
-    let options = TcpOptions { keepalive: Some(Keepalive { idle: Duration::from_millis(300), interval: Duration::from_millis(100), probes: 3 }), ..TcpOptions::default() };
-    let (stream, accepted) = tokio::join!(net.stack.tcp_connect(None, addr, options), kernel_listener.accept());
+    let options = TcpOptions {
+        keepalive: Some(Keepalive {
+            idle: Duration::from_millis(300),
+            interval: Duration::from_millis(100),
+            probes: 3,
+        }),
+        ..TcpOptions::default()
+    };
+    let (stream, accepted) = tokio::join!(
+        net.stack.tcp_connect(None, addr, options),
+        kernel_listener.accept()
+    );
     let (stream, (mut kernel, _)) = (stream.unwrap(), accepted.unwrap());
     // Idle for ten times as long as it takes for the probes to give up on a peer that is gone.
     tokio::time::sleep(Duration::from_secs(6)).await;
@@ -612,15 +854,24 @@ async fn keepalives_are_answered_by_the_kernel() {
 
 /// What is to happen within five seconds.
 async fn soon<T>(what: &str, future: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), future).await.unwrap_or_else(|_| panic!("{what} takes too long"))
+    tokio::time::timeout(Duration::from_secs(5), future)
+        .await
+        .unwrap_or_else(|_| panic!("{what} takes too long"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "creates interfaces: run as root with --ignored"]
 async fn datagrams_cross_between_the_kernel_and_the_stack() {
-    for (subnet, v6, offload) in [(10, false, false), (11, true, false), (12, false, cfg!(target_os = "linux"))] {
+    for (subnet, v6, offload) in [
+        (10, false, false),
+        (11, true, false),
+        (12, false, cfg!(target_os = "linux")),
+    ] {
         let net = Net::new(subnet, v6, offload, Faults::default()).await;
-        let socket = net.stack.udp_bind(Local::Port(7000), UdpOptions::default()).unwrap();
+        let socket = net
+            .stack
+            .udp_bind(Local::Port(7000), UdpOptions::default())
+            .unwrap();
         let ours = SocketAddr::new(net.ours, 7000);
         let kernel = net.kernel_udp().await;
         let kernel_addr = kernel.local_addr().unwrap();
@@ -632,36 +883,75 @@ async fn datagrams_cross_between_the_kernel_and_the_stack() {
             let mut data = vec![0u8; len];
             pattern(len as u8, 0, &mut data);
             kernel.send_to(&data, ours).await.unwrap();
-            let datagram = soon("a datagram from the kernel", socket.recv()).await.unwrap();
-            assert_eq!((datagram.src, datagram.dst, datagram.payload.len()), (kernel_addr, ours, len));
-            assert!(datagram.payload[..] == data[..], "a datagram of {len} bytes arrived changed");
-            socket.send(&[datagram.reply(datagram.payload.clone())]).await.unwrap();
-            let (read, from) = soon("a datagram from the stack", kernel.recv_from(&mut buffer)).await.unwrap();
+            let datagram = soon("a datagram from the kernel", socket.recv())
+                .await
+                .unwrap();
+            assert_eq!(
+                (datagram.src, datagram.dst, datagram.payload.len()),
+                (kernel_addr, ours, len)
+            );
+            assert!(
+                datagram.payload[..] == data[..],
+                "a datagram of {len} bytes arrived changed"
+            );
+            socket
+                .send(&[datagram.reply(datagram.payload.clone())])
+                .await
+                .unwrap();
+            let (read, from) = soon("a datagram from the stack", kernel.recv_from(&mut buffer))
+                .await
+                .unwrap();
             assert_eq!((read, from), (len, ours));
-            assert!(buffer[..read] == data[..], "a datagram of {len} bytes came back changed");
+            assert!(
+                buffer[..read] == data[..],
+                "a datagram of {len} bytes came back changed"
+            );
         }
         // Many at once from the stack, as one segment where the device takes segments.
         let mut data = vec![0u8; 20 * 1200];
         pattern(7, 0, &mut data);
-        let several = Datagram { segment_size: Some(1200), ..Datagram::to(kernel_addr, data.clone().into()) };
+        let several = Datagram {
+            segment_size: Some(1200),
+            ..Datagram::to(kernel_addr, data.clone().into())
+        };
         socket.send(&[several]).await.unwrap();
         for index in 0..20 {
-            let (read, _) = soon("a datagram of a segment", kernel.recv_from(&mut buffer)).await.unwrap();
-            assert!(buffer[..read] == data[index * 1200..(index + 1) * 1200], "datagram {index} of the segment");
+            let (read, _) = soon("a datagram of a segment", kernel.recv_from(&mut buffer))
+                .await
+                .unwrap();
+            assert!(
+                buffer[..read] == data[index * 1200..(index + 1) * 1200],
+                "datagram {index} of the segment"
+            );
         }
         // Nobody is bound where the kernel sends: its socket hears that from the stack.
-        kernel.connect(SocketAddr::new(net.ours, 7001)).await.unwrap();
+        kernel
+            .connect(SocketAddr::new(net.ours, 7001))
+            .await
+            .unwrap();
         kernel.send(b"anyone?").await.unwrap();
-        let error = soon("the refusal", kernel.recv(&mut buffer)).await.unwrap_err();
+        let error = soon("the refusal", kernel.recv(&mut buffer))
+            .await
+            .unwrap_err();
         // Windows tells a UDP socket of an ICMP port unreachable with WSAECONNRESET.
-        let refused = if cfg!(windows) { io::ErrorKind::ConnectionReset } else { io::ErrorKind::ConnectionRefused };
+        let refused = if cfg!(windows) {
+            io::ErrorKind::ConnectionReset
+        } else {
+            io::ErrorKind::ConnectionRefused
+        };
         assert_eq!(error.kind(), refused);
         // And the other way round.
-        let client = net.stack.udp_bind(Local::Port(0), UdpOptions::default()).unwrap();
+        let client = net
+            .stack
+            .udp_bind(Local::Port(0), UdpOptions::default())
+            .unwrap();
         let closed = SocketAddr::new(net.kernel, 9);
         client.connect(closed);
         client.send_to("anyone?".into(), closed).await.unwrap();
-        assert_eq!(soon("the refusal", client.recv()).await, Err(Error::ConnectionRefused));
+        assert_eq!(
+            soon("the refusal", client.recv()).await,
+            Err(Error::ConnectionRefused)
+        );
         drop((socket, client));
         assert_eq!(net.stack.memory_used(), 0);
     }
@@ -678,18 +968,34 @@ async fn echo_requests_are_answered_both_ways() {
         for (seq, len) in [(1u16, 0usize), (2, 56), (3, 4000)] {
             let mut data = vec![0u8; len];
             pattern(seq as u8, 0, &mut data);
-            socket.send(net.kernel, seq, data.clone().into()).await.unwrap();
-            let reply = soon("the answer of the kernel", socket.recv()).await.unwrap();
-            assert_eq!((reply.from, reply.seq, reply.answer, reply.payload.len()), (net.kernel, seq, Answer::Echo, len));
+            socket
+                .send(net.kernel, seq, data.clone().into())
+                .await
+                .unwrap();
+            let reply = soon("the answer of the kernel", socket.recv())
+                .await
+                .unwrap();
+            assert_eq!(
+                (reply.from, reply.seq, reply.answer, reply.payload.len()),
+                (net.kernel, seq, Answer::Echo, len)
+            );
             assert!(reply.payload[..] == data[..]);
         }
         // The kernel asks the stack, with requests that arrive in fragments.
         #[cfg(target_os = "linux")]
         {
             let ours = net.ours.to_string();
-            let ping = tokio::task::spawn_blocking(move || std::process::Command::new("ping").args(["-c", "3", "-i", "0.2", "-W", "2", "-s", "3000", &ours]).output());
+            let ping = tokio::task::spawn_blocking(move || {
+                std::process::Command::new("ping")
+                    .args(["-c", "3", "-i", "0.2", "-W", "2", "-s", "3000", &ours])
+                    .output()
+            });
             let output = ping.await.unwrap().expect("ping runs");
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
         }
         assert_eq!(net.stack.memory_used(), 0);
     }
@@ -707,83 +1013,184 @@ async fn the_kernel_and_the_stack_are_two_hosts_on_an_ethernet() {
     use tcpip::{AddressStatus, RouterAdvertisements};
 
     let name = "tcpiptap0";
-    let builder = xtun::Tap::builder().name(name).address("10.88.20.1/24".parse().unwrap()).address("fd88:14::1/64".parse().unwrap()).offload(false);
-    let (device, queues) = builder.build().expect("an interface: these tests run as root");
+    let builder = xtun::Tap::builder()
+        .name(name)
+        .address("10.88.20.1/24".parse().unwrap())
+        .address("fd88:14::1/64".parse().unwrap())
+        .offload(false);
+    let (device, queues) = builder
+        .build()
+        .expect("an interface: these tests run as root");
     let clock = Clock::real();
-    let stack = Stack::builder([20; 32]).clock(clock.clone()).build(clock.now());
-    let advertised = RouterAdvertisements { prefixes: vec!["fd88:15::/64".parse().unwrap()], ..RouterAdvertisements::default() };
+    let stack = Stack::builder([20; 32])
+        .clock(clock.clone())
+        .build(clock.now());
+    let advertised = RouterAdvertisements {
+        prefixes: vec!["fd88:15::/64".parse().unwrap()],
+        ..RouterAdvertisements::default()
+    };
     let own = Address([2, 0, 0, 0x88, 0, 2]);
-    let interface = stack.add_interface(Interface::ethernet(own).mtu(device.mtu().unwrap() as usize).ports(queues.len()).router_advertisements(advertised)).unwrap();
+    let interface = stack
+        .add_interface(
+            Interface::ethernet(own)
+                .mtu(device.mtu().unwrap() as usize)
+                .ports(queues.len())
+                .router_advertisements(advertised),
+        )
+        .unwrap();
     let mut tasks = Vec::new();
     for (index, queue) in queues.into_iter().enumerate() {
         let (reader, writer) = queue.split().unwrap();
-        tasks.push(tokio::spawn(tcpip::drive(interface.port(index), reader, writer)));
+        tasks.push(tokio::spawn(tcpip::drive(
+            interface.port(index),
+            reader,
+            writer,
+        )));
     }
-    let (ours_v4, ours_v6): (IpAddr, IpAddr) = ("10.88.20.2".parse().unwrap(), "fd88:14::2".parse().unwrap());
-    interface.add_address("10.88.20.2/24".parse().unwrap()).unwrap();
-    interface.add_address("fd88:14::2/64".parse().unwrap()).unwrap();
+    let (ours_v4, ours_v6): (IpAddr, IpAddr) =
+        ("10.88.20.2".parse().unwrap(), "fd88:14::2".parse().unwrap());
+    interface
+        .add_address("10.88.20.2/24".parse().unwrap())
+        .unwrap();
+    interface
+        .add_address("fd88:14::2/64".parse().unwrap())
+        .unwrap();
     // The stack asks for its addresses first: nobody claims them, and after a few seconds
     // they are its own.
-    assert_eq!(interface.address_status(ours_v4), Some(AddressStatus::Tentative));
+    assert_eq!(
+        interface.address_status(ours_v4),
+        Some(AddressStatus::Tentative)
+    );
     for _ in 0..150 {
-        if interface.address_status(ours_v4) == Some(AddressStatus::Assigned) && interface.address_status(ours_v6) == Some(AddressStatus::Assigned) {
+        if interface.address_status(ours_v4) == Some(AddressStatus::Assigned)
+            && interface.address_status(ours_v6) == Some(AddressStatus::Assigned)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!((interface.address_status(ours_v4), interface.address_status(ours_v6)), (Some(AddressStatus::Assigned), Some(AddressStatus::Assigned)));
+    assert_eq!(
+        (
+            interface.address_status(ours_v4),
+            interface.address_status(ours_v6)
+        ),
+        (Some(AddressStatus::Assigned), Some(AddressStatus::Assigned))
+    );
     // An address the kernel has is not taken into use.
-    interface.add_address("10.88.20.1/24".parse().unwrap()).unwrap();
+    interface
+        .add_address("10.88.20.1/24".parse().unwrap())
+        .unwrap();
     for _ in 0..150 {
-        if interface.address_status("10.88.20.1".parse().unwrap()) != Some(AddressStatus::Tentative) {
+        if interface.address_status("10.88.20.1".parse().unwrap()) != Some(AddressStatus::Tentative)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(interface.address_status("10.88.20.1".parse().unwrap()), Some(AddressStatus::Duplicate));
+    assert_eq!(
+        interface.address_status("10.88.20.1".parse().unwrap()),
+        Some(AddressStatus::Duplicate)
+    );
     // Streams both ways, over IPv4 and IPv6: each side has to find the other on the link.
-    let listener = stack.tcp_listen(Local::Port(7000), ListenOptions::default()).unwrap();
+    let listener = stack
+        .tcp_listen(Local::Port(7000), ListenOptions::default())
+        .unwrap();
     for (ours, kernel) in [(ours_v4, "10.88.20.1"), (ours_v6, "fd88:14::1")] {
         let kernel: IpAddr = kernel.parse().unwrap();
-        let socket = if kernel.is_ipv4() { tokio::net::TcpSocket::new_v4().unwrap() } else { tokio::net::TcpSocket::new_v6().unwrap() };
+        let socket = if kernel.is_ipv4() {
+            tokio::net::TcpSocket::new_v4().unwrap()
+        } else {
+            tokio::net::TcpSocket::new_v6().unwrap()
+        };
         socket.bind(SocketAddr::new(kernel, 0)).unwrap();
-        let (dialed, incoming) = tokio::join!(socket.connect(SocketAddr::new(ours, 7000)), listener.accept());
-        exchange(dialed.unwrap(), incoming.unwrap().accept().await.unwrap(), 4 << 20, 4 << 20).await;
-        let kernel_listener = KernelListener::bind(SocketAddr::new(kernel, 0)).await.unwrap();
+        let (dialed, incoming) = tokio::join!(
+            socket.connect(SocketAddr::new(ours, 7000)),
+            listener.accept()
+        );
+        exchange(
+            dialed.unwrap(),
+            incoming.unwrap().accept().await.unwrap(),
+            4 << 20,
+            4 << 20,
+        )
+        .await;
+        let kernel_listener = KernelListener::bind(SocketAddr::new(kernel, 0))
+            .await
+            .unwrap();
         let addr = kernel_listener.local_addr().unwrap();
-        let (stream, accepted) = tokio::join!(stack.tcp_connect(None, addr, TcpOptions::default()), kernel_listener.accept());
+        let (stream, accepted) = tokio::join!(
+            stack.tcp_connect(None, addr, TcpOptions::default()),
+            kernel_listener.accept()
+        );
         exchange(accepted.unwrap().0, stream.unwrap(), 1 << 20, 1 << 20).await;
     }
     // Datagrams, with one that goes in fragments.
-    let socket = stack.udp_bind(Local::Port(7000), UdpOptions::default()).unwrap();
+    let socket = stack
+        .udp_bind(Local::Port(7000), UdpOptions::default())
+        .unwrap();
     let kernel_udp = KernelUdp::bind("10.88.20.1:0").await.unwrap();
     let data = vec![7u8; 5000];
-    kernel_udp.send_to(&data, SocketAddr::new(ours_v4, 7000)).await.unwrap();
-    let datagram = soon("a datagram from the kernel", socket.recv()).await.unwrap();
+    kernel_udp
+        .send_to(&data, SocketAddr::new(ours_v4, 7000))
+        .await
+        .unwrap();
+    let datagram = soon("a datagram from the kernel", socket.recv())
+        .await
+        .unwrap();
     assert!(datagram.payload[..] == data[..] && datagram.link.is_some());
-    socket.send(&[datagram.reply(datagram.payload.clone())]).await.unwrap();
+    socket
+        .send(&[datagram.reply(datagram.payload.clone())])
+        .await
+        .unwrap();
     let mut buffer = vec![0u8; 65_536];
-    let (read, _) = soon("a datagram from the stack", kernel_udp.recv_from(&mut buffer)).await.unwrap();
+    let (read, _) = soon(
+        "a datagram from the stack",
+        kernel_udp.recv_from(&mut buffer),
+    )
+    .await
+    .unwrap();
     assert_eq!(read, 5000);
     // The kernel takes the stack's advertisement: it has an address in the advertised
     // prefix, and it answers when the stack asks it there.
     let mut made = String::new();
     for _ in 0..100 {
-        let output = std::process::Command::new("ip").args(["-6", "addr", "show", "dev", name]).output().expect("ip runs");
+        let output = std::process::Command::new("ip")
+            .args(["-6", "addr", "show", "dev", name])
+            .output()
+            .expect("ip runs");
         made = String::from_utf8_lossy(&output.stdout).into_owned();
         if made.contains("fd88:15:") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(made.contains("fd88:15:"), "the kernel made no address from the advertised prefix:\n{made}");
+    assert!(
+        made.contains("fd88:15:"),
+        "the kernel made no address from the advertised prefix:\n{made}"
+    );
     let pings = stack.icmp_bind(None).unwrap();
-    pings.send("fd88:14::1".parse().unwrap(), 1, "over the ethernet".into()).await.unwrap();
-    let reply = soon("the answer of the kernel", pings.recv()).await.unwrap();
-    assert_eq!((reply.answer, &reply.payload[..]), (Answer::Echo, &b"over the ethernet"[..]));
-    let ping = tokio::task::spawn_blocking(move || std::process::Command::new("ping").args(["-c", "2", "-i", "0.2", "-W", "2", "10.88.20.2"]).output());
+    pings
+        .send("fd88:14::1".parse().unwrap(), 1, "over the ethernet".into())
+        .await
+        .unwrap();
+    let reply = soon("the answer of the kernel", pings.recv())
+        .await
+        .unwrap();
+    assert_eq!(
+        (reply.answer, &reply.payload[..]),
+        (Answer::Echo, &b"over the ethernet"[..])
+    );
+    let ping = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("ping")
+            .args(["-c", "2", "-i", "0.2", "-W", "2", "10.88.20.2"])
+            .output()
+    });
     let output = ping.await.unwrap().expect("ping runs");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
     for task in tasks {
         task.abort();
     }

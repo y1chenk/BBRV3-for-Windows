@@ -26,7 +26,15 @@ pub(crate) struct Inbox<T> {
 impl<T> Inbox<T> {
     /// A queue for items of up to `limit` bytes of memory in all.
     pub fn new(limit: usize) -> Inbox<T> {
-        Inbox { queue: Mutex::new(Queue { items: VecDeque::new(), memory: 0, waker: None, closed: false }), limit }
+        Inbox {
+            queue: Mutex::new(Queue {
+                items: VecDeque::new(),
+                memory: 0,
+                waker: None,
+                closed: false,
+            }),
+            limit,
+        }
     }
 
     fn queue(&self) -> MutexGuard<'_, Queue<T>> {
@@ -74,7 +82,13 @@ impl<T> Inbox<T> {
 
     /// Moves up to `most` of the items that wait into `out` and returns how many that were;
     /// if none waits, `waker` is woken when one arrives.
-    pub fn pop_many(&self, memory: &Memory, most: usize, out: &mut Vec<T>, waker: Option<&Waker>) -> usize {
+    pub fn pop_many(
+        &self,
+        memory: &Memory,
+        most: usize,
+        out: &mut Vec<T>,
+        waker: Option<&Waker>,
+    ) -> usize {
         let mut queue = self.queue();
         let count = queue.items.len().min(most);
         let mut released = 0;
@@ -158,7 +172,11 @@ mod tests {
         inbox.close(&memory);
         assert_eq!((inbox.len(), memory.used()), (0, 0));
         assert!(!inbox.push(&memory, 6, 1, &mut wakers));
-        assert_eq!(count.0.load(Ordering::Relaxed), 0, "the wakers that were handed out are the caller's to wake");
+        assert_eq!(
+            count.0.load(Ordering::Relaxed),
+            0,
+            "the wakers that were handed out are the caller's to wake"
+        );
     }
 
     #[test]
@@ -172,6 +190,9 @@ mod tests {
         assert_eq!(memory.used(), huge as u64);
         assert_eq!(inbox.pop(&memory, None), Some(1));
         assert_eq!(memory.used(), 0);
-        assert!(inbox.push(&memory, 2, 10, &mut Vec::new()), "the queue is empty again");
+        assert!(
+            inbox.push(&memory, 2, 10, &mut Vec::new()),
+            "the queue is empty again"
+        );
     }
 }

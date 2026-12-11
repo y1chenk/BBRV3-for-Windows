@@ -22,7 +22,14 @@ pub trait Probe: Send + Sync {
     }
 
     /// The congestion window or the slow start threshold of the connection has changed.
-    fn window(&self, now: Instant, local: SocketAddr, remote: SocketAddr, window: u32, threshold: u32) {
+    fn window(
+        &self,
+        now: Instant,
+        local: SocketAddr,
+        remote: SocketAddr,
+        window: u32,
+        threshold: u32,
+    ) {
         let _ = (now, local, remote, window, threshold);
     }
 
@@ -38,7 +45,14 @@ pub trait Probe: Send + Sync {
 
     /// The connection has measured a round trip: the `latest` one, and what it takes the
     /// round-trip time to be with it.
-    fn round_trip(&self, now: Instant, local: SocketAddr, remote: SocketAddr, latest: Duration, smoothed: Duration) {
+    fn round_trip(
+        &self,
+        now: Instant,
+        local: SocketAddr,
+        remote: SocketAddr,
+        latest: Duration,
+        smoothed: Duration,
+    ) {
         let _ = (now, local, remote, latest, smoothed);
     }
 }
@@ -57,7 +71,14 @@ pub(crate) struct Told {
 impl Told {
     /// Nothing yet: the connection is new.
     pub fn new() -> Told {
-        Told { state: State::Closed, window: 0, threshold: 0, lost: 0, again: 0, samples: 0 }
+        Told {
+            state: State::Closed,
+            window: 0,
+            threshold: 0,
+            lost: 0,
+            again: 0,
+            samples: 0,
+        }
     }
 }
 
@@ -87,5 +108,12 @@ pub(crate) fn report(probe: &dyn Probe, now: Instant, conn: &mut Tcb) {
     {
         probe.round_trip(now, local, remote, conn.snd.rtt.latest(), smoothed);
     }
-    conn.told = Told { state, window, threshold, lost, again, samples };
+    conn.told = Told {
+        state,
+        window,
+        threshold,
+        lost,
+        again,
+        samples,
+    };
 }

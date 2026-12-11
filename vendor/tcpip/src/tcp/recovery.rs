@@ -204,25 +204,37 @@ impl Reports {
 
 /// Tells the congestion control of every stretch that has come to count as lost. Returns
 /// how many bytes that was.
-fn report_lost(conn: &mut Tcb, now: Instant, dropped: &mut Vec<Dropped>, flight: (u64, u64)) -> u64 {
+fn report_lost(
+    conn: &mut Tcb,
+    now: Instant,
+    dropped: &mut Vec<Dropped>,
+    flight: (u64, u64),
+) -> u64 {
     let mut bytes = 0;
     let clamp = |value: u64| value.min(u64::from(u32::MAX)) as u32;
     for stretch in dropped.drain(..) {
         conn.snd.rate.lost += stretch.bytes;
         conn.snd.rate.lost_packets += u64::from(stretch.packets);
         bytes += stretch.bytes;
-        let lost =
-            Lost { bytes: clamp(stretch.bytes), tx_in_flight: stretch.stamp.in_flight, lost_since: clamp(conn.snd.rate.lost - stretch.stamp.lost), app_limited: stretch.stamp.app_limited };
+        let lost = Lost {
+            bytes: clamp(stretch.bytes),
+            tx_in_flight: stretch.stamp.in_flight,
+            lost_since: clamp(conn.snd.rate.lost - stretch.stamp.lost),
+            app_limited: stretch.stamp.app_limited,
+        };
         let view = conn.view(flight);
         if stretch.packets != 0 {
             let wire = super::congestion::PacketFeedback {
                 next_departure_us: conn.snd.pace.next_departure().as_micros(),
-                delivered: conn.snd.rate.delivered_packets, flight: conn.snd.records.flight_packets,
+                delivered: conn.snd.rate.delivered_packets,
+                flight: conn.snd.records.flight_packets,
                 tx_flight: stretch.stamp.flight_packets,
                 lost: clamp(conn.snd.rate.lost_packets - stretch.stamp.lost_packets),
                 ..Default::default()
             };
-            conn.snd.cc.packet_loss(now, wire, stretch.packets, stretch.stamp.app_limited, &view);
+            conn.snd
+                .cc
+                .packet_loss(now, wire, stretch.packets, stretch.stamp.app_limited, &view);
         }
         conn.snd.cc.on_lost(now, &lost, &view);
     }
@@ -249,18 +261,27 @@ fn reorder_window(conn: &mut Tcb, duplicate_reported: bool) -> Duration {
         loss.reorder_mult = loss.reorder_mult.saturating_add(1);
         loss.reorder_persist = REORDER_PERSIST;
     }
-    if !loss.reordering_seen && (matches!(loss.phase, Phase::Recovery | Phase::Loss) || sacked > threshold || dupacks >= DUP_THRESH) {
+    if !loss.reordering_seen
+        && (matches!(loss.phase, Phase::Recovery | Phase::Loss)
+            || sacked > threshold
+            || dupacks >= DUP_THRESH)
+    {
         return Duration::ZERO;
     }
     let quarter = conn.snd.rtt.min().unwrap_or_default() / 4;
     let window = quarter.saturating_mul(loss.reorder_mult);
-    conn.snd.rtt.smoothed().map_or(window, |srtt| window.min(srtt))
+    conn.snd
+        .rtt
+        .smoothed()
+        .map_or(window, |srtt| window.min(srtt))
 }
 
 /// Counts as lost what was sent long enough before something that has arrived (RFC 8985,
 /// section 6.2, step 5), and sets the timer for what has a little time left.
 fn detect(conn: &mut Tcb, now: Instant, duplicate_reported: bool, dropped: &mut Vec<Dropped>) {
-    let Some(rack) = conn.snd.loss.rack else { return };
+    let Some(rack) = conn.snd.loss.rack else {
+        return;
+    };
     let wait = conn.snd.loss.rack_rtt + reorder_window(conn, duplicate_reported);
     match conn.snd.records.detect(rack, wait, now, dropped) {
         Some(left) => {
@@ -295,7 +316,8 @@ fn enter_recovery(conn: &mut Tcb, now: Instant, flight: (u64, u64), event: Conge
 /// was reported as a duplicate (RFC 2883), or the acknowledgment echoes a timestamp from
 /// before anything was sent again and so answers a first copy (RFC 3522).
 fn may_undo(conn: &Tcb, echo: Option<u32>) -> bool {
-    conn.snd.loss.undo.is_some() && (conn.snd.loss.undo_retrans == Some(0) || answers_original(conn, echo))
+    conn.snd.loss.undo.is_some()
+        && (conn.snd.loss.undo_retrans == Some(0) || answers_original(conn, echo))
 }
 
 /// Whether the timestamp an acknowledgment echoes is from before anything was sent again.
@@ -346,7 +368,14 @@ fn finish(conn: &mut Tcb, now: Instant, echo: Option<u32>) {
 
 /// An acknowledgment while the connection repairs a timeout (RFC 5682, section 3.1, in the
 /// variant for connections that are told what arrived).
-fn in_loss(conn: &mut Tcb, now: Instant, tally: &Tally, advanced: bool, duplicate: bool, echo: Option<u32>) {
+fn in_loss(
+    conn: &mut Tcb,
+    now: Instant,
+    tally: &Tally,
+    advanced: bool,
+    duplicate: bool,
+    echo: Option<u32>,
+) {
     let recovered = conn.snd.una >= conn.snd.loss.high;
     if advanced && may_undo(conn, echo) {
         undo(conn, now, true);
@@ -385,7 +414,14 @@ fn in_loss(conn: &mut Tcb, now: Instant, tally: &Tally, advanced: bool, duplicat
 /// trip and the rate, finds losses, and tells the congestion control. `ack` is the offset
 /// the segment acknowledges, which may be before what is acknowledged already. `marked` says
 /// that the segment echoes a congestion mark.
-pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &Segment, window_changed: bool, marked: bool) {
+pub(crate) fn on_ack(
+    context: &mut Context<'_>,
+    conn: &mut Tcb,
+    ack: u64,
+    seg: &Segment,
+    window_changed: bool,
+    marked: bool,
+) {
     let now = context.now;
     let mss = u64::from(conn.snd.mss);
     let clamp = |value: u64| value.min(u64::from(u32::MAX)) as u32;
@@ -394,7 +430,10 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
     let prior_in_flight = conn.in_flight();
     let prior_lost = conn.snd.rate.lost;
     let prior_reno = conn.snd.loss.reno_sacked;
-    let flight = (outstanding, (conn.snd.records.sacked + prior_reno).min(outstanding));
+    let flight = (
+        outstanding,
+        (conn.snd.records.sacked + prior_reno).min(outstanding),
+    );
     let advanced = ack > prior_una;
     let echo = match (conn.ts, seg.options.timestamp) {
         (Some(_), Some((_, echo))) if echo != 0 => Some(echo),
@@ -403,19 +442,27 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
     let reports = Reports::of(conn, seg, ack);
     conn.snd.loss.hold_lost = false;
 
-    let mut tally = Tally::new(now, echo.map(|echo| (echo, conn.ts_offset)), conn.snd.rtt.min(), conn.snd.loss.fack);
+    let mut tally = Tally::new(
+        now,
+        echo.map(|echo| (echo, conn.ts_offset)),
+        conn.snd.rtt.min(),
+        conn.snd.loss.fack,
+    );
     if conn.snd.loss.frto {
         tally.original_below = conn.snd.loss.high;
     }
     let prior_flight_packets = conn.snd.records.flight_packets;
     let prior_lost_packets = conn.snd.rate.lost_packets;
-    let acking_tlp = conn.snd.loss.probe_again && conn.snd.loss.probe_end.is_some_and(|end| ack >= end);
+    let acking_tlp =
+        conn.snd.loss.probe_again && conn.snd.loss.probe_end.is_some_and(|end| ack >= end);
     let mut data_acked = 0;
     if advanced {
         conn.snd.records.acknowledge(ack, &mut tally);
         let data_before = conn.snd.queue.start();
         conn.snd.una = ack;
-        conn.snd.queue.acknowledge(&context.inner.memory, ack.min(conn.snd.queue.end()));
+        conn.snd
+            .queue
+            .acknowledge(&context.inner.memory, ack.min(conn.snd.queue.end()));
         data_acked = conn.snd.queue.start() - data_before;
         conn.counted.bytes_acked += data_acked;
         // What went out through the next hop has arrived: the next hop is reachable, and
@@ -427,7 +474,9 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
     if !reports.blocks.is_empty() {
         let cut = conn.snd.records.bound(conn.record_limit());
         for (left, right) in &reports.blocks {
-            conn.snd.records.sack((*left).max(conn.snd.una), *right, cut, &mut tally);
+            conn.snd
+                .records
+                .sack((*left).max(conn.snd.una), *right, cut, &mut tally);
         }
     }
 
@@ -435,7 +484,10 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
     // acknowledged. While data is outstanding it is a duplicate (RFC 5681, section 2): a
     // peer that reports nothing else tells of data beyond a gap this way, and each one
     // stands for a packet that has left the network.
-    let says_nothing = ack == prior_una && seg.len == 0 && !window_changed && !seg.flags.intersects(Flags::SYN | Flags::FIN);
+    let says_nothing = ack == prior_una
+        && seg.len == 0
+        && !window_changed
+        && !seg.flags.intersects(Flags::SYN | Flags::FIN);
     let duplicate = says_nothing && outstanding > 0;
     let packets = seg.packets.max(1);
     let (una, nxt) = (conn.snd.una, conn.snd.nxt);
@@ -448,10 +500,14 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
     } else {
         let lost = conn.snd.records.lost;
         let loss = &mut conn.snd.loss;
-        if duplicate && loss.hold != Some(prior_una) && (loss.phase != Phase::Loss || nxt > loss.high) {
+        if duplicate
+            && loss.hold != Some(prior_una)
+            && (loss.phase != Phase::Loss || nxt > loss.high)
+        {
             conn.snd.dupacks = conn.snd.dupacks.saturating_add(packets);
             let holes = lost.max(mss).min(outstanding);
-            loss.reno_sacked = (loss.reno_sacked + u64::from(packets) * mss).min(outstanding - holes);
+            loss.reno_sacked =
+                (loss.reno_sacked + u64::from(packets) * mss).min(outstanding - holes);
             tally.delivered = loss.reno_sacked - prior_reno;
         } else if advanced {
             conn.snd.dupacks = 0;
@@ -460,7 +516,11 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
             let told = prior_reno.min(tally.acked.saturating_sub(mss));
             tally.delivered = tally.acked - told;
             let partial = loss.phase == Phase::Recovery && ack < loss.high;
-            loss.reno_sacked = if partial { (prior_reno - told).min((nxt - una).saturating_sub(mss)) } else { 0 };
+            loss.reno_sacked = if partial {
+                (prior_reno - told).min((nxt - una).saturating_sub(mss))
+            } else {
+                0
+            };
         }
     }
 
@@ -550,7 +610,11 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
         Phase::Recovery if advanced => {
             // A reduction for a mark lasts until something that was sent after it is
             // acknowledged: by then the peer has heard of it and echoes the mark no more.
-            let done = if conn.snd.loss.by_mark { una > conn.snd.loss.high } else { una >= conn.snd.loss.high };
+            let done = if conn.snd.loss.by_mark {
+                una > conn.snd.loss.high
+            } else {
+                una >= conn.snd.loss.high
+            };
             if done {
                 finish(conn, now, echo);
             } else if conn.snd.loss.by_mark {
@@ -573,7 +637,10 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
         }
         _ => {}
     }
-    if conn.snd.loss.phase != Phase::Loss && conn.snd.loss.undo.is_some() && conn.snd.loss.undo_retrans == Some(0) {
+    if conn.snd.loss.phase != Phase::Loss
+        && conn.snd.loss.undo.is_some()
+        && conn.snd.loss.undo_retrans == Some(0)
+    {
         // Every packet that was sent again has arrived twice: nothing was lost.
         undo(conn, now, false);
         if conn.snd.loss.phase == Phase::Recovery {
@@ -585,14 +652,22 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
         if !hold_marking {
             detect(conn, now, reports.duplicate.is_some(), &mut dropped);
         }
-    } else if (matches!(conn.snd.loss.phase, Phase::Open | Phase::Disorder) || (conn.snd.loss.phase == Phase::Recovery && conn.snd.loss.by_mark))
+    } else if (matches!(conn.snd.loss.phase, Phase::Open | Phase::Disorder)
+        || (conn.snd.loss.phase == Phase::Recovery && conn.snd.loss.by_mark))
         && conn.snd.dupacks >= DUP_THRESH
         && conn.snd.records.lost == 0
     {
         // The first packet that is outstanding; a probe for a larger path MTU is one
         // packet, however long.
-        let probe = conn.search.as_ref().and_then(|search| search.probe).filter(|(start, _, _)| *start == una);
-        conn.snd.records.lose_first(probe.map_or(mss, |(start, end, _)| end - start), &mut dropped);
+        let probe = conn
+            .search
+            .as_ref()
+            .and_then(|search| search.probe)
+            .filter(|(start, _, _)| *start == una);
+        conn.snd.records.lose_first(
+            probe.map_or(mss, |(start, end, _)| end - start),
+            &mut dropped,
+        );
     }
     report_lost(conn, now, &mut dropped, flight);
     if conn.snd.records.lost > 0 {
@@ -618,14 +693,22 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
             if probe_repaired || marked {
                 // One reduction, for the loss the probe has repaired or for the mark on
                 // the last of what was sent; there is nothing left to repair.
-                let event = if marked { CongestionEvent::Ecn } else { CongestionEvent::Loss };
+                let event = if marked {
+                    CongestionEvent::Ecn
+                } else {
+                    CongestionEvent::Loss
+                };
                 let view = conn.view(flight);
                 conn.snd.cc.on_congestion(now, event, &view);
                 conn.snd.cc.on_recovered(now, false);
                 conn.cwr_pending = conn.ecn;
             }
             let disorder = conn.snd.records.sacked > 0 || conn.snd.loss.reno_sacked > 0;
-            conn.snd.loss.phase = if disorder { Phase::Disorder } else { Phase::Open };
+            conn.snd.loss.phase = if disorder {
+                Phase::Disorder
+            } else {
+                Phase::Open
+            };
         }
     }
 
@@ -635,11 +718,19 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
     let mut sample = RateSample {
         wire: super::congestion::PacketFeedback {
             next_departure_us: conn.snd.pace.next_departure().as_micros(),
-            delivered: conn.snd.rate.delivered_packets, newly_delivered: tally.delivered_packets,
+            delivered: conn.snd.rate.delivered_packets,
+            newly_delivered: tally.delivered_packets,
             newly_lost: clamp(conn.snd.rate.lost_packets - prior_lost_packets),
-            prior_flight: prior_flight_packets, flight: conn.snd.records.flight_packets,
-            delayed_ack: prior_flight_packets == 1 && tally.delivered_packets == 1 && seg.len == 0 && !tally.retransmitted_acked && tally.sacked == 0,
-            tlp_repair: probe_repaired, acking_tlp, ..Default::default()
+            prior_flight: prior_flight_packets,
+            flight: conn.snd.records.flight_packets,
+            delayed_ack: prior_flight_packets == 1
+                && tally.delivered_packets == 1
+                && seg.len == 0
+                && !tally.retransmitted_acked
+                && tally.sacked == 0,
+            tlp_repair: probe_repaired,
+            acking_tlp,
+            ..Default::default()
         },
         delivered: clamp(tally.delivered.saturating_sub(flags)),
         acked: clamp(data_acked),
@@ -650,14 +741,21 @@ pub(crate) fn on_ack(context: &mut Context<'_>, conn: &mut Tcb, ack: u64, seg: &
         prior_in_flight: clamp(prior_in_flight),
         ..RateSample::default()
     };
-    conn.snd.rate.sample(&tally, conn.snd.rtt.min(), &mut sample);
-    conn.snd.pipe_ack.on_ack(now, tally.acked, una, nxt, conn.snd.rtt.smoothed());
+    conn.snd
+        .rate
+        .sample(&tally, conn.snd.rtt.min(), &mut sample);
+    conn.snd
+        .pipe_ack
+        .on_ack(now, tally.acked, una, nxt, conn.snd.rtt.smoothed());
     let view = conn.view(flight);
     conn.snd.cc.on_ack(now, &sample, &view);
     if advanced && context.inner.memory.pressure() == Pressure::Low {
         // The send buffer holds two windows: one that is on its way and one to follow it.
         let wanted = 2 * u64::from(conn.snd.cc.window());
-        conn.snd.buffer = conn.snd.buffer.max(wanted.min(u64::from(conn.options.send_buffer.1)));
+        conn.snd.buffer = conn
+            .snd
+            .buffer
+            .max(wanted.min(u64::from(conn.options.send_buffer.1)));
     }
     if advanced && conn.send_room() >= conn.snd.buffer / 3 {
         conn.wake_writer(&mut context.wakers);
@@ -702,7 +800,11 @@ pub(crate) fn on_timeout(context: &mut Context<'_>, conn: &mut Tcb, first: bool)
     let (una, nxt) = (conn.snd.una, conn.snd.nxt);
     // A handshake has nothing in flight to halve: its timeout halves the window the
     // connection would have started with.
-    let flight = if conn.is_synchronized() { conn.flight() } else { (u64::from(conn.snd.cc.window()), 0) };
+    let flight = if conn.is_synchronized() {
+        conn.flight()
+    } else {
+        (u64::from(conn.snd.cc.window()), 0)
+    };
     // With reports of what arrived, only what has had its time counts as lost; without,
     // everything does.
     let wait = if !conn.sack {
@@ -738,7 +840,9 @@ pub(crate) fn on_timeout(context: &mut Context<'_>, conn: &mut Tcb, first: bool)
         conn.cwr_pending = conn.ecn;
     }
     let view = conn.view(flight);
-    conn.snd.cc.on_congestion(now, CongestionEvent::Timeout { repeated: !first }, &view);
+    conn.snd
+        .cc
+        .on_congestion(now, CongestionEvent::Timeout { repeated: !first }, &view);
 }
 
 /// Makes everything that is outstanding go out again with the next output, for a reason
@@ -778,7 +882,9 @@ fn resend_without_reduction(conn: &mut Tcb) {
 /// been handled (RFC 4821, section 7.6). Returns whether the probe was found to be lost and
 /// nothing else was.
 fn probe_fate(context: &Context<'_>, conn: &mut Tcb) -> bool {
-    let Some((start, end, _)) = conn.search.as_ref().and_then(|search| search.probe) else { return false };
+    let Some((start, end, _)) = conn.search.as_ref().and_then(|search| search.probe) else {
+        return false;
+    };
     let now = context.now;
     let ceiling = conn.mtu_ceiling();
     if conn.snd.una >= end {
@@ -800,7 +906,10 @@ fn probe_fate(context: &Context<'_>, conn: &mut Tcb) -> bool {
     if !conn.snd.records.lost_at(start.max(conn.snd.una)) {
         return false;
     }
-    conn.search.as_mut().expect("the probe belongs to a search").failed(now, ceiling);
+    conn.search
+        .as_mut()
+        .expect("the probe belongs to a search")
+        .failed(now, ceiling);
     conn.snd.records.lost == end - start.max(conn.snd.una)
 }
 
@@ -808,12 +917,22 @@ fn probe_fate(context: &Context<'_>, conn: &mut Tcb) -> bool {
 /// 8985, section 7.2), if it is to probe at all.
 pub(crate) fn probe_after(conn: &Tcb) -> Option<Duration> {
     let loss = &conn.snd.loss;
-    let fits = conn.sack && conn.is_synchronized() && loss.phase == Phase::Open && conn.snd.records.sacked == 0;
+    let fits = conn.sack
+        && conn.is_synchronized()
+        && loss.phase == Phase::Open
+        && conn.snd.records.sacked == 0;
     if !fits || loss.probe_end.is_some() || loss.no_probe || conn.snd.backoff > 0 {
         return None;
     }
     Some(match conn.snd.rtt.smoothed() {
-        Some(srtt) => srtt * 2 + if conn.in_flight() <= u64::from(conn.snd.mss) { MAX_ACK_DELAY } else { PROBE_SLACK },
+        Some(srtt) => {
+            srtt * 2
+                + if conn.in_flight() <= u64::from(conn.snd.mss) {
+                    MAX_ACK_DELAY
+                } else {
+                    PROBE_SLACK
+                }
+        }
         None => FIRST_PROBE,
     })
 }

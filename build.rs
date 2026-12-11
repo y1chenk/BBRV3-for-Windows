@@ -9,20 +9,29 @@ fn main() {
     {
         return;
     }
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join(manifest);
-    // Keep CONSOLE for shell waiting and inherited pipes. The manifest skips
-    // a fresh console when Explorer starts the executable on supported Windows.
+    let Some(manifest_dir) = env::var_os("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let root = PathBuf::from(manifest_dir);
+    // Official XDP for Windows API v3 is header-only; compile its inline
+    // helpers once so Rust never hand-codes XDP IOCTLs or object layouts.
+    let shim = "src/interceptor/xdp_io/shim/xdp_v3_shim.c";
+    println!("cargo:rerun-if-changed={shim}");
+    println!("cargo:rerun-if-changed=vendor/xdp-for-windows/include");
+    cc::Build::new()
+        .file(root.join(shim))
+        .include(root.join("vendor/xdp-for-windows/include"))
+        .define("UNICODE", None)
+        .define("_UNICODE", None)
+        .flag_if_supported("/W3")
+        .static_crt(true)
+        .compile("bbr3_xdp_v3");
+    println!("cargo:rustc-link-lib=ntdll");
+    let manifest = root.join(manifest);
     println!("cargo:rustc-link-arg-bin=bbr3-edge-relay=/MANIFEST:EMBED");
     println!(
         "cargo:rustc-link-arg-bin=bbr3-edge-relay=/MANIFESTINPUT:{}",
         manifest.display()
     );
     println!("cargo:rustc-link-arg-bin=bbr3-edge-relay=/INCLUDE:BBR3_WINDIVERT_TLS_ENTRY");
-    // GUI-specific imports only load when a desktop operation uses them.
-    println!("cargo:rustc-link-arg-bin=bbr3-edge-relay=delayimp.lib");
-    // Tests strip the GUI entry point and can leave the delay-load list empty.
-    println!("cargo:rustc-link-arg-bin=bbr3-edge-relay=/IGNORE:4199");
-    for dll in ["user32.dll", "gdi32.dll", "shell32.dll", "comdlg32.dll"] {
-        println!("cargo:rustc-link-arg-bin=bbr3-edge-relay=/DELAYLOAD:{dll}");
-    }
 }

@@ -76,7 +76,10 @@ enum State {
 impl State {
     /// IsInAProbeBWState().
     fn in_probe_bw(self) -> bool {
-        matches!(self, State::ProbeBwDown | State::ProbeBwCruise | State::ProbeBwRefill | State::ProbeBwUp)
+        matches!(
+            self,
+            State::ProbeBwDown | State::ProbeBwCruise | State::ProbeBwRefill | State::ProbeBwUp
+        )
     }
 
     /// BBR.pacing_gain (section 5.6.1).
@@ -148,14 +151,22 @@ struct MaxFilter {
 impl MaxFilter {
     /// Takes `value` at `time` and returns the largest value of the window that ends there.
     fn update(&mut self, value: u64, time: u64, window: u64) -> u64 {
-        while self.samples.back().is_some_and(|&(_, other)| other <= value) {
+        while self
+            .samples
+            .back()
+            .is_some_and(|&(_, other)| other <= value)
+        {
             self.samples.pop_back();
         }
         // A larger value of the same time is remembered for as long as this one would be.
         if self.samples.back().is_none_or(|&(at, _)| at != time) {
             self.samples.push_back((time, value));
         }
-        while self.samples.front().is_some_and(|&(at, _)| time.saturating_sub(at) >= window) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|&(at, _)| time.saturating_sub(at) >= window)
+        {
             self.samples.pop_front();
         }
         self.samples.front().map_or(value, |&(_, largest)| largest)
@@ -188,7 +199,8 @@ fn percent(value: u64, percent: u64) -> u64 {
 
 /// How many bytes `rate` bytes a second make in `time`.
 fn volume(rate: u64, time: Duration) -> u64 {
-    (u128::from(rate).saturating_mul(time.as_nanos()) / 1_000_000_000).min(u128::from(u64::MAX)) as u64
+    (u128::from(rate).saturating_mul(time.as_nanos()) / 1_000_000_000).min(u128::from(u64::MAX))
+        as u64
 }
 
 /// IsInflightTooHigh(): whether more than the tolerated share of `in_flight` was lost
@@ -403,7 +415,9 @@ impl Bbr {
     fn init_pacing_rate(&mut self, rtt: Option<Duration>) {
         let rtt = rtt.filter(|rtt| !rtt.is_zero());
         let nanos = rtt.unwrap_or(Duration::from_millis(1)).as_nanos();
-        let rate = u128::from(self.initial_window) * 1_000_000_000 * u128::from(STARTUP_PACING_GAIN) / (100 * nanos);
+        let rate =
+            u128::from(self.initial_window) * 1_000_000_000 * u128::from(STARTUP_PACING_GAIN)
+                / (100 * nanos);
         self.pacing_rate = rate.clamp(1, u128::from(u64::MAX)) as u64;
         self.rtt_seen = rtt.is_some();
         self.set_send_quantum();
@@ -552,7 +566,9 @@ impl Bbr {
     fn update_max_bw(&mut self, ack: &Ack) {
         self.update_round(ack);
         if ack.rate > 0 && (ack.rate >= self.max_bw || !ack.app_limited) {
-            self.max_bw = self.max_bw_filter.update(ack.rate, self.cycle_count, MAX_BW_FILTER_LEN);
+            self.max_bw = self
+                .max_bw_filter
+                .update(ack.rate, self.cycle_count, MAX_BW_FILTER_LEN);
         }
     }
 
@@ -571,7 +587,9 @@ impl Bbr {
         }
         // BBRLossLowerBounds().
         self.bw_shortterm = self.bw_latest.max(percent(self.bw_shortterm, BETA));
-        self.inflight_shortterm = self.inflight_latest.max(percent(self.inflight_shortterm, BETA));
+        self.inflight_shortterm = self
+            .inflight_latest
+            .max(percent(self.inflight_shortterm, BETA));
     }
 
     /// BBRResetShortTermModel().
@@ -587,7 +605,10 @@ impl Bbr {
 
     /// BBRIsProbingBW().
     fn is_probing_bw(&self) -> bool {
-        matches!(self.state, State::Startup | State::ProbeBwRefill | State::ProbeBwUp)
+        matches!(
+            self.state,
+            State::Startup | State::ProbeBwRefill | State::ProbeBwUp
+        )
     }
 
     /// BBRUpdateACKAggregation() (section 5.5.9): how much more was acknowledged than the
@@ -600,10 +621,21 @@ impl Bbr {
             self.extra_acked_interval_start = ack.now;
             expected_delivered = 0;
         }
-        self.extra_acked_delivered = self.extra_acked_delivered.saturating_add(u64::from(ack.sample.delivered));
-        let extra = self.extra_acked_delivered.saturating_sub(expected_delivered).min(self.window);
-        let filter_len = if self.full_bw_reached { EXTRA_ACKED_FILTER_LEN } else { 1 };
-        self.extra_acked = self.extra_acked_filter.update(extra, self.round_count, filter_len);
+        self.extra_acked_delivered = self
+            .extra_acked_delivered
+            .saturating_add(u64::from(ack.sample.delivered));
+        let extra = self
+            .extra_acked_delivered
+            .saturating_sub(expected_delivered)
+            .min(self.window);
+        let filter_len = if self.full_bw_reached {
+            EXTRA_ACKED_FILTER_LEN
+        } else {
+            1
+        };
+        self.extra_acked = self
+            .extra_acked_filter
+            .update(extra, self.round_count, filter_len);
     }
 
     /// BBRResetFullBW().
@@ -651,7 +683,10 @@ impl Bbr {
             return;
         }
         let repaired_for_a_round = matches!(self.repair, Some(Repair::Fast { since }) if ack.sample.prior_delivered >= since);
-        let lost_too_much = inflight_too_high(u64::from(ack.sample.span_lost), u64::from(ack.sample.tx_in_flight));
+        let lost_too_much = inflight_too_high(
+            u64::from(ack.sample.span_lost),
+            u64::from(ack.sample.tx_in_flight),
+        );
         if repaired_for_a_round && ranges >= STARTUP_FULL_LOSS_COUNT && lost_too_much {
             self.full_bw_reached = true;
             self.inflight_longterm = self.bdp().max(self.inflight_latest);
@@ -660,7 +695,9 @@ impl Bbr {
 
     /// BBRCheckDrainDone() (section 5.3.2).
     fn check_drain_done(&mut self, ack: &Ack) {
-        if self.state == State::Drain && u64::from(ack.sender.in_flight) <= self.inflight(self.bw, 100) {
+        if self.state == State::Drain
+            && u64::from(ack.sender.in_flight) <= self.inflight(self.bw, 100)
+        {
             self.start_probe_bw_down(ack.now, ack.sender.delivered);
         }
     }
@@ -704,7 +741,8 @@ impl Bbr {
 
     /// BBRIsTimeToProbeBW(): begins to fill the path again if it is.
     fn is_time_to_probe_bw(&mut self, ack: &Ack) -> bool {
-        if ack.now > self.cycle_stamp + self.bw_probe_wait || self.is_reno_coexistence_probe_time() {
+        if ack.now > self.cycle_stamp + self.bw_probe_wait || self.is_reno_coexistence_probe_time()
+        {
             self.start_probe_bw_refill(ack.sender.delivered);
             return true;
         }
@@ -714,7 +752,8 @@ impl Bbr {
     /// BBRPickProbeWait(): two to three seconds, and a round more or less.
     fn pick_probe_wait(&mut self) {
         self.rounds_since_bw_probe = self.random.below(2);
-        self.bw_probe_wait = Duration::from_secs(2) + Duration::from_nanos(self.random.below(1_000_000_000));
+        self.bw_probe_wait =
+            Duration::from_secs(2) + Duration::from_nanos(self.random.below(1_000_000_000));
     }
 
     /// BBRIsRenoCoexistenceProbeTime(): as many rounds as Reno would take to add what the
@@ -753,7 +792,9 @@ impl Bbr {
             return UNBOUNDED;
         }
         let headroom = percent(self.inflight_longterm, HEADROOM).max(u64::from(self.mss));
-        self.inflight_longterm.saturating_sub(headroom).max(self.min_pipe_cwnd())
+        self.inflight_longterm
+            .saturating_sub(headroom)
+            .max(self.min_pipe_cwnd())
     }
 
     /// BBRRaiseInflightLongtermSlope(): the bound grows by a packet in the first round of
@@ -769,7 +810,9 @@ impl Bbr {
         if !ack.sender.window_limited || self.window < self.inflight_longterm {
             return;
         }
-        self.bw_probe_up_acks = self.bw_probe_up_acks.saturating_add(u64::from(ack.sample.delivered));
+        self.bw_probe_up_acks = self
+            .bw_probe_up_acks
+            .saturating_add(u64::from(ack.sample.delivered));
         if self.bw_probe_up_acks >= self.probe_up_cnt {
             let delta = self.bw_probe_up_acks / self.probe_up_cnt;
             self.bw_probe_up_acks -= delta * self.probe_up_cnt;
@@ -794,7 +837,9 @@ impl Bbr {
             }
         }
         let tx_in_flight = u64::from(ack.sample.tx_in_flight);
-        if inflight_too_high(u64::from(ack.sample.span_lost), tx_in_flight) || self.inflight_longterm == UNBOUNDED {
+        if inflight_too_high(u64::from(ack.sample.span_lost), tx_in_flight)
+            || self.inflight_longterm == UNBOUNDED
+        {
             return;
         }
         // Little was lost: the bound is at least what was in flight.
@@ -891,12 +936,16 @@ impl Bbr {
     /// Whether data that was sent when `delivered` bytes had been delivered was sent while
     /// ProbeRTT held the connection back.
     fn marked(&self, delivered: u64) -> bool {
-        self.limited.is_some_and(|(from, until)| (from..=until).contains(&delivered))
+        self.limited
+            .is_some_and(|(from, until)| (from..=until).contains(&delivered))
     }
 
     /// BBRHandleRestartFromIdle() (section 5.4.1).
     fn handle_restart_from_idle(&mut self, now: Instant, sender: &Sender) {
-        let app_limited = sender.app_limited || self.limited.is_some_and(|(_, until)| sender.delivered <= until);
+        let app_limited = sender.app_limited
+            || self
+                .limited
+                .is_some_and(|(_, until)| sender.delivered <= until);
         if sender.in_flight != 0 || !app_limited {
             return;
         }
@@ -930,7 +979,13 @@ impl Bbr {
 
     /// BBRHandleInflightTooHigh(): a probe has lost too much. What was in flight when it
     /// did is the long-term bound, and not less than seven tenths of what was aimed at.
-    fn handle_inflight_too_high(&mut self, now: Instant, tx_in_flight: u64, app_limited: bool, sender: &Sender) {
+    fn handle_inflight_too_high(
+        &mut self,
+        now: Instant,
+        tx_in_flight: u64,
+        app_limited: bool,
+        sender: &Sender,
+    ) {
         self.bw_probe_samples = false;
         if !app_limited {
             self.inflight_longterm = tx_in_flight.max(percent(self.target_inflight(), BETA));
@@ -961,7 +1016,9 @@ impl Bbr {
     /// BBRSetPacingRateWithGain(): until the path was found to be full the rate only
     /// rises. A rate of nothing, which would stop the connection for good, is never set.
     fn set_pacing_rate_with_gain(&mut self, pacing_gain: u64) {
-        let rate = u128::from(self.bw) * u128::from(pacing_gain) * u128::from(100 - PACING_MARGIN_PERCENT) / 10_000;
+        let rate =
+            u128::from(self.bw) * u128::from(pacing_gain) * u128::from(100 - PACING_MARGIN_PERCENT)
+                / 10_000;
         let rate = rate.min(u128::from(u64::MAX)) as u64;
         if rate > 0 && (self.full_bw_reached || rate > self.pacing_rate) {
             self.pacing_rate = rate;
@@ -970,7 +1027,9 @@ impl Bbr {
 
     /// BBRSetSendQuantum() (section 5.6.3).
     fn set_send_quantum(&mut self) {
-        self.send_quantum = (self.pacing_rate / 1000).min(MAX_SEND_QUANTUM).max(2 * u64::from(self.mss));
+        self.send_quantum = (self.pacing_rate / 1000)
+            .min(MAX_SEND_QUANTUM)
+            .max(2 * u64::from(self.mss));
     }
 
     /// BBR.MinPipeCwnd.
@@ -995,7 +1054,11 @@ impl Bbr {
     fn quantization_budget(&self, inflight_cap: u64) -> u64 {
         let offload_budget = 3 * self.send_quantum;
         let inflight_cap = inflight_cap.max(offload_budget).max(self.min_pipe_cwnd());
-        if self.state == State::ProbeBwUp { inflight_cap.saturating_add(2 * u64::from(self.mss)) } else { inflight_cap }
+        if self.state == State::ProbeBwUp {
+            inflight_cap.saturating_add(2 * u64::from(self.mss))
+        } else {
+            inflight_cap
+        }
     }
 
     /// BBRInflight().
@@ -1005,7 +1068,9 @@ impl Bbr {
 
     /// BBRUpdateMaxInflight().
     fn update_max_inflight(&mut self) {
-        let inflight_cap = self.bdp_multiple(self.bw, self.state.cwnd_gain()).saturating_add(self.extra_acked);
+        let inflight_cap = self
+            .bdp_multiple(self.bw, self.state.cwnd_gain())
+            .saturating_add(self.extra_acked);
         self.max_inflight = self.quantization_budget(inflight_cap);
     }
 
@@ -1025,7 +1090,8 @@ impl Bbr {
 
     /// BBRProbeRTTCwnd() (section 5.6.4.5).
     fn probe_rtt_cwnd(&self) -> u64 {
-        self.bdp_multiple(self.bw, PROBE_RTT_CWND_GAIN).max(self.min_pipe_cwnd())
+        self.bdp_multiple(self.bw, PROBE_RTT_CWND_GAIN)
+            .max(self.min_pipe_cwnd())
     }
 
     /// BBRSetCwnd() (section 5.6.4.6): the window grows by what is acknowledged, up to
@@ -1034,7 +1100,10 @@ impl Bbr {
         let newly_acked = u64::from(ack.sample.delivered);
         self.update_max_inflight();
         if self.full_bw_reached {
-            self.window = self.window.saturating_add(newly_acked).min(self.max_inflight);
+            self.window = self
+                .window
+                .saturating_add(newly_acked)
+                .min(self.max_inflight);
         } else if self.window < self.max_inflight || ack.sender.delivered < self.initial_window {
             self.window = self.window.saturating_add(newly_acked);
         }
@@ -1064,7 +1133,8 @@ fn inflight_at_loss(lost: &Lost) -> u64 {
     let size = u64::from(lost.bytes);
     let inflight_prev = u64::from(lost.tx_in_flight).saturating_sub(size);
     let lost_prev = u64::from(lost.lost_since).saturating_sub(size);
-    let lost_prefix = (LOSS_THRESH * inflight_prev).saturating_sub(100 * lost_prev) / (100 - LOSS_THRESH);
+    let lost_prefix =
+        (LOSS_THRESH * inflight_prev).saturating_sub(100 * lost_prev) / (100 - LOSS_THRESH);
     inflight_prev + lost_prefix
 }
 
@@ -1099,7 +1169,9 @@ impl Congestion for Bbr {
             // BBROnEnterFastRecovery() (section 5.6.4.4).
             CongestionEvent::Loss => {
                 self.save_cwnd();
-                self.repair = Some(Repair::Fast { since: sender.delivered });
+                self.repair = Some(Repair::Fast {
+                    since: sender.delivered,
+                });
             }
             // BBROnEnterRTO(): room for the one packet that goes again, each time the timer
             // runs out.
@@ -1203,7 +1275,10 @@ mod tests {
         after: RTT,
     };
     /// The same with three times as much in flight.
-    const QUEUED: Shape = Shape { in_flight: 3 * BDP, ..ROUND };
+    const QUEUED: Shape = Shape {
+        in_flight: 3 * BDP,
+        ..ROUND
+    };
 
     /// A controller and the connection a test plays for it.
     struct Drive {
@@ -1216,7 +1291,11 @@ mod tests {
         /// A connection that has measured its round trip in the handshake and sends its
         /// first data, long after the stack was built.
         fn new() -> Drive {
-            let mut drive = Drive { bbr: Bbr::new(MSS, 7), now: Instant::from_secs(100), delivered: 0 };
+            let mut drive = Drive {
+                bbr: Bbr::new(MSS, 7),
+                now: Instant::from_secs(100),
+                delivered: 0,
+            };
             drive.send(0, false);
             drive
         }
@@ -1238,7 +1317,14 @@ mod tests {
         }
 
         fn send(&mut self, in_flight: u32, app_limited: bool) {
-            self.bbr.on_sent(self.now, MSS, &Sender { app_limited, ..self.sender(in_flight) });
+            self.bbr.on_sent(
+                self.now,
+                MSS,
+                &Sender {
+                    app_limited,
+                    ..self.sender(in_flight)
+                },
+            );
         }
 
         fn ack(&mut self, shape: Shape) {
@@ -1246,7 +1332,11 @@ mod tests {
             let prior_delivered = if shape.ends_round {
                 self.delivered
             } else {
-                self.bbr.next_round_delivered.min(self.bbr.loss_round_delivered).checked_sub(1).expect("a round trip has begun")
+                self.bbr
+                    .next_round_delivered
+                    .min(self.bbr.loss_round_delivered)
+                    .checked_sub(1)
+                    .expect("a round trip has begun")
             };
             self.delivered += u64::from(shape.bytes);
             let sample = RateSample {
@@ -1266,30 +1356,49 @@ mod tests {
                 ecn: false,
                 prior_in_flight: shape.in_flight + shape.bytes,
             };
-            let sender = Sender { window_limited: shape.window_limited, ..self.sender(shape.in_flight) };
+            let sender = Sender {
+                window_limited: shape.window_limited,
+                ..self.sender(shape.in_flight)
+            };
             self.bbr.on_ack(self.now, &sample, &sender);
         }
 
         /// A round trip in fifty acknowledgments of a packet each.
         fn spread(&mut self, shape: Shape) {
             for packet in 0..50 {
-                self.ack(Shape { bytes: MSS, ends_round: packet == 49, after: Duration::from_micros(800), ..shape });
+                self.ack(Shape {
+                    bytes: MSS,
+                    ends_round: packet == 49,
+                    after: Duration::from_micros(800),
+                    ..shape
+                });
             }
         }
 
         fn lose(&mut self, bytes: u32, tx_in_flight: u32, app_limited: bool) {
-            let lost = Lost { bytes, tx_in_flight, lost_since: bytes, app_limited };
-            self.bbr.on_lost(self.now, &lost, &self.sender(tx_in_flight - bytes));
+            let lost = Lost {
+                bytes,
+                tx_in_flight,
+                lost_since: bytes,
+                app_limited,
+            };
+            self.bbr
+                .on_lost(self.now, &lost, &self.sender(tx_in_flight - bytes));
         }
 
         fn congestion(&mut self, event: CongestionEvent, in_flight: u32) {
-            self.bbr.on_congestion(self.now, event, &self.sender(in_flight));
+            self.bbr
+                .on_congestion(self.now, event, &self.sender(in_flight));
         }
 
         /// Round trips of 10 ms each until the connection fills the path again to probe.
         fn refill(&mut self, shape: Shape) {
             for _ in 0..60 {
-                self.ack(Shape { bytes: (shape.rate / 100) as u32, after: ms(10), ..shape });
+                self.ack(Shape {
+                    bytes: (shape.rate / 100) as u32,
+                    after: ms(10),
+                    ..shape
+                });
                 if self.bbr.state == State::ProbeBwRefill {
                     return;
                 }
@@ -1304,7 +1413,10 @@ mod tests {
         for _ in 0..4 {
             drive.ack(QUEUED);
         }
-        assert_eq!((drive.bbr.state, drive.bbr.bw, drive.bbr.window()), (State::Drain, RATE, 150_000));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.bw, drive.bbr.window()),
+            (State::Drain, RATE, 150_000)
+        );
         drive
     }
 
@@ -1312,7 +1424,10 @@ mod tests {
     fn cruising() -> Drive {
         let mut drive = drained();
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeBwCruise, 150_000));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeBwCruise, 150_000)
+        );
         drive
     }
 
@@ -1328,14 +1443,40 @@ mod tests {
     #[test]
     fn nothing_is_paced_before_a_round_trip_is_measured() {
         let mut bbr = Bbr::new(MSS, 1);
-        assert_eq!((bbr.window(), bbr.slow_start_threshold(), bbr.pacing_rate(), bbr.name()), (10_000, u32::MAX, None, "bbr"));
-        let unmeasured = Sender { smoothed_rtt: None, min_rtt: None, ..Drive::new().sender(0) };
+        assert_eq!(
+            (
+                bbr.window(),
+                bbr.slow_start_threshold(),
+                bbr.pacing_rate(),
+                bbr.name()
+            ),
+            (10_000, u32::MAX, None, "bbr")
+        );
+        let unmeasured = Sender {
+            smoothed_rtt: None,
+            min_rtt: None,
+            ..Drive::new().sender(0)
+        };
         bbr.on_sent(Instant::from_secs(1), MSS, &unmeasured);
         assert_eq!((bbr.pacing_rate(), bbr.min_rtt), (None, None));
         // The first round trip: the initial window in 40 ms, 2.77 times over.
-        let sample =
-            RateSample { delivered: MSS, acked: MSS, rate: Some(25_000), span_delivered: 1000, rtt: Some(RTT), ..RateSample::default() };
-        bbr.on_ack(Instant::from_secs(1) + RTT, &sample, &Sender { smoothed_rtt: Some(RTT), delivered: 1000, ..unmeasured });
+        let sample = RateSample {
+            delivered: MSS,
+            acked: MSS,
+            rate: Some(25_000),
+            span_delivered: 1000,
+            rtt: Some(RTT),
+            ..RateSample::default()
+        };
+        bbr.on_ack(
+            Instant::from_secs(1) + RTT,
+            &sample,
+            &Sender {
+                smoothed_rtt: Some(RTT),
+                delivered: 1000,
+                ..unmeasured
+            },
+        );
         assert_eq!((bbr.pacing_rate(), bbr.min_rtt), (Some(692_500), Some(RTT)));
         // A connection that has measured one when it first sends paces from the start.
         assert_eq!(Drive::new().bbr.pacing_rate(), Some(692_500));
@@ -1344,15 +1485,37 @@ mod tests {
     #[test]
     fn startup_paces_at_2_77_times_the_rate_and_the_window_grows_by_what_is_delivered() {
         let mut drive = Drive::new();
-        drive.ack(Shape { rate: RATE / 4, ..QUEUED });
+        drive.ack(Shape {
+            rate: RATE / 4,
+            ..QUEUED
+        });
         // 312,500 * 2.77 * 0.99.
-        assert_eq!((drive.bbr.state, drive.bbr.max_bw, drive.bbr.pacing_rate()), (State::Startup, RATE / 4, Some(856_968)));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.max_bw, drive.bbr.pacing_rate()),
+            (State::Startup, RATE / 4, Some(856_968))
+        );
         assert_eq!((drive.bbr.window(), drive.bbr.send_quantum), (60_000, 2000));
         // The pace only rises until the path was found to be full.
-        drive.ack(Shape { rate: RATE / 8, ..QUEUED });
-        assert_eq!((drive.bbr.bw, drive.bbr.pacing_rate(), drive.bbr.window()), (RATE / 4, Some(856_968), 110_000));
-        drive.ack(Shape { rate: RATE, ..QUEUED });
-        assert_eq!((drive.bbr.state, drive.bbr.pacing_rate(), drive.bbr.send_quantum), (State::Startup, Some(3_427_875), 3427));
+        drive.ack(Shape {
+            rate: RATE / 8,
+            ..QUEUED
+        });
+        assert_eq!(
+            (drive.bbr.bw, drive.bbr.pacing_rate(), drive.bbr.window()),
+            (RATE / 4, Some(856_968), 110_000)
+        );
+        drive.ack(Shape {
+            rate: RATE,
+            ..QUEUED
+        });
+        assert_eq!(
+            (
+                drive.bbr.state,
+                drive.bbr.pacing_rate(),
+                drive.bbr.send_quantum
+            ),
+            (State::Startup, Some(3_427_875), 3427)
+        );
     }
 
     #[test]
@@ -1363,17 +1526,36 @@ mod tests {
         }
         assert_eq!((drive.bbr.full_bw, drive.bbr.full_bw_count), (RATE, 0));
         // 24% more is not enough.
-        drive.ack(Shape { rate: RATE * 124 / 100, ..QUEUED });
+        drive.ack(Shape {
+            rate: RATE * 124 / 100,
+            ..QUEUED
+        });
         assert_eq!((drive.bbr.full_bw, drive.bbr.full_bw_count), (RATE, 1));
         // A round in which the application had nothing to send says nothing.
-        drive.ack(Shape { app_limited: true, ..QUEUED });
+        drive.ack(Shape {
+            app_limited: true,
+            ..QUEUED
+        });
         // Nor does an acknowledgment in the middle of a round.
-        drive.ack(Shape { ends_round: false, ..QUEUED });
+        drive.ack(Shape {
+            ends_round: false,
+            ..QUEUED
+        });
         assert_eq!(drive.bbr.full_bw_count, 1);
         drive.ack(QUEUED);
-        assert_eq!((drive.bbr.state, drive.bbr.full_bw_reached), (State::Startup, false));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.full_bw_reached),
+            (State::Startup, false)
+        );
         drive.ack(QUEUED);
-        assert_eq!((drive.bbr.state, drive.bbr.full_bw_reached, drive.bbr.full_bw_now), (State::Drain, true, true));
+        assert_eq!(
+            (
+                drive.bbr.state,
+                drive.bbr.full_bw_reached,
+                drive.bbr.full_bw_now
+            ),
+            (State::Drain, true, true)
+        );
     }
 
     #[test]
@@ -1389,16 +1571,30 @@ mod tests {
             if repaired {
                 drive.congestion(CongestionEvent::Loss, 54_000);
             }
-            drive.ack(Shape { span_lost: lost, tx_in_flight: 60_000, ..QUEUED });
+            drive.ack(Shape {
+                span_lost: lost,
+                tx_in_flight: 60_000,
+                ..QUEUED
+            });
             drive.bbr
         };
         let bbr = round(6, true, 6000);
-        assert_eq!((bbr.state, bbr.full_bw_reached, bbr.full_bw_now), (State::Drain, true, false));
+        assert_eq!(
+            (bbr.state, bbr.full_bw_reached, bbr.full_bw_now),
+            (State::Drain, true, false)
+        );
         // What the path holds, or what the round delivered at a time if that was more.
         assert_eq!(bbr.inflight_longterm, 50_000);
         // Less than six stretches, no fast recovery, or 2% lost and no more: Startup goes on.
-        for bbr in [round(5, true, 6000), round(6, false, 6000), round(6, true, 1200)] {
-            assert_eq!((bbr.state, bbr.full_bw_reached, bbr.inflight_longterm), (State::Startup, false, UNBOUNDED));
+        for bbr in [
+            round(5, true, 6000),
+            round(6, false, 6000),
+            round(6, true, 1200),
+        ] {
+            assert_eq!(
+                (bbr.state, bbr.full_bw_reached, bbr.inflight_longterm),
+                (State::Startup, false, UNBOUNDED)
+            );
         }
         // Loss does not lower the short-term bounds of a connection that is probing.
         assert_eq!(round(6, true, 1200).bw_shortterm, UNBOUNDED);
@@ -1409,11 +1605,17 @@ mod tests {
         let mut drive = drained();
         // 0.35 * 0.99 of the rate.
         assert_eq!(drive.bbr.pacing_rate(), Some(433_125));
-        drive.ack(Shape { in_flight: BDP + MSS, ..ROUND });
+        drive.ack(Shape {
+            in_flight: BDP + MSS,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::Drain);
         // Nothing bounds what may be in flight: ProbeBW_DOWN is over at once.
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.pacing_rate()), (State::ProbeBwCruise, Some(1_237_500)));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.pacing_rate()),
+            (State::ProbeBwCruise, Some(1_237_500))
+        );
         assert_eq!(drive.bbr.cycle_stamp, drive.now);
     }
 
@@ -1422,9 +1624,17 @@ mod tests {
         let mut drive = cruising();
         let wait = drive.bbr.bw_probe_wait;
         assert!((ms(2000)..ms(3000)).contains(&wait), "{wait:?}");
-        drive.ack(Shape { ends_round: false, after: wait, ..ROUND });
+        drive.ack(Shape {
+            ends_round: false,
+            after: wait,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwCruise);
-        drive.ack(Shape { ends_round: false, after: Duration::from_nanos(1), ..ROUND });
+        drive.ack(Shape {
+            ends_round: false,
+            after: Duration::from_nanos(1),
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwRefill);
     }
 
@@ -1436,20 +1646,41 @@ mod tests {
         let counted = drive.bbr.rounds_since_bw_probe;
         assert!(counted <= 1);
         for _ in counted..49 {
-            drive.ack(Shape { bytes: 12_500, after: ms(10), ..ROUND });
+            drive.ack(Shape {
+                bytes: 12_500,
+                after: ms(10),
+                ..ROUND
+            });
             assert_eq!(drive.bbr.state, State::ProbeBwCruise);
         }
-        drive.ack(Shape { bytes: 12_500, after: ms(10), ..ROUND });
+        drive.ack(Shape {
+            bytes: 12_500,
+            after: ms(10),
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwRefill);
         // At most 63 rounds, however much the path holds.
         let mut drive = cruising();
-        drive.ack(Shape { rate: 4 * RATE, ..ROUND });
+        drive.ack(Shape {
+            rate: 4 * RATE,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.target_inflight(), 200_000);
         for _ in drive.bbr.rounds_since_bw_probe..62 {
-            drive.ack(Shape { rate: 4 * RATE, bytes: 50_000, after: ms(10), ..ROUND });
+            drive.ack(Shape {
+                rate: 4 * RATE,
+                bytes: 50_000,
+                after: ms(10),
+                ..ROUND
+            });
             assert_eq!(drive.bbr.state, State::ProbeBwCruise);
         }
-        drive.ack(Shape { rate: 4 * RATE, bytes: 50_000, after: ms(10), ..ROUND });
+        drive.ack(Shape {
+            rate: 4 * RATE,
+            bytes: 50_000,
+            after: ms(10),
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwRefill);
     }
 
@@ -1457,19 +1688,42 @@ mod tests {
     fn a_round_fills_the_path_before_the_connection_probes_with_a_quarter_more() {
         let mut drive = cruising();
         drive.refill(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.pacing_rate(), drive.bbr.bw_probe_samples), (State::ProbeBwRefill, Some(1_237_500), false));
-        drive.ack(Shape { ends_round: false, ..ROUND });
+        assert_eq!(
+            (
+                drive.bbr.state,
+                drive.bbr.pacing_rate(),
+                drive.bbr.bw_probe_samples
+            ),
+            (State::ProbeBwRefill, Some(1_237_500), false)
+        );
+        drive.ack(Shape {
+            ends_round: false,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwRefill);
         drive.ack(ROUND);
         // 1.25 * 0.99 of the rate; 2.25 times what the path holds, the burst of 50 packets
         // that the acknowledgments come in, and two packets.
-        assert_eq!((drive.bbr.state, drive.bbr.pacing_rate(), drive.bbr.window()), (State::ProbeBwUp, Some(1_546_875), 164_500));
-        assert_eq!((drive.bbr.bw_probe_samples, drive.bbr.full_bw, drive.bbr.full_bw_now), (true, RATE, false));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.pacing_rate(), drive.bbr.window()),
+            (State::ProbeBwUp, Some(1_546_875), 164_500)
+        );
+        assert_eq!(
+            (
+                drive.bbr.bw_probe_samples,
+                drive.bbr.full_bw,
+                drive.bbr.full_bw_now
+            ),
+            (true, RATE, false)
+        );
     }
 
     #[test]
     fn probing_ends_when_three_rounds_bring_no_more_rate() {
-        let queued = Shape { in_flight: BDP + 10_000, ..ROUND };
+        let queued = Shape {
+            in_flight: BDP + 10_000,
+            ..ROUND
+        };
         let mut drive = probing();
         let cycle = drive.bbr.cycle_count;
         drive.ack(queued);
@@ -1477,36 +1731,65 @@ mod tests {
         assert_eq!(drive.bbr.state, State::ProbeBwUp);
         drive.ack(queued);
         // 0.9 * 0.99 of the rate, and twice what the path holds with the burst.
-        assert_eq!((drive.bbr.state, drive.bbr.pacing_rate(), drive.bbr.window()), (State::ProbeBwDown, Some(1_113_750), 150_000));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.pacing_rate(), drive.bbr.window()),
+            (State::ProbeBwDown, Some(1_113_750), 150_000)
+        );
         // A round trip later the largest rate of the cycle is in: the cycle before the last
         // is forgotten.
-        assert_eq!((drive.bbr.cycle_count, drive.bbr.ack_phase), (cycle, AckPhase::ProbeStopping));
+        assert_eq!(
+            (drive.bbr.cycle_count, drive.bbr.ack_phase),
+            (cycle, AckPhase::ProbeStopping)
+        );
         drive.ack(queued);
-        assert_eq!((drive.bbr.state, drive.bbr.cycle_count, drive.bbr.ack_phase), (State::ProbeBwDown, cycle + 1, AckPhase::Settled));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.cycle_count, drive.bbr.ack_phase),
+            (State::ProbeBwDown, cycle + 1, AckPhase::Settled)
+        );
         drive.ack(queued);
-        assert_eq!((drive.bbr.state, drive.bbr.cycle_count), (State::ProbeBwDown, cycle + 1));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.cycle_count),
+            (State::ProbeBwDown, cycle + 1)
+        );
         // The queue is gone: cruise.
         drive.ack(ROUND);
         assert_eq!(drive.bbr.state, State::ProbeBwCruise);
         // A rate that keeps growing by a quarter keeps the connection probing.
         let mut drive = probing();
-        for rate in [RATE * 5 / 4, RATE * 25 / 16, RATE * 125 / 64, RATE * 625 / 256] {
+        for rate in [
+            RATE * 5 / 4,
+            RATE * 25 / 16,
+            RATE * 125 / 64,
+            RATE * 625 / 256,
+        ] {
             drive.ack(Shape { rate, ..queued });
-            assert_eq!((drive.bbr.state, drive.bbr.max_bw), (State::ProbeBwUp, rate));
+            assert_eq!(
+                (drive.bbr.state, drive.bbr.max_bw),
+                (State::ProbeBwUp, rate)
+            );
         }
     }
 
     #[test]
     fn a_queue_that_stays_does_not_keep_the_connection_from_probing_again() {
-        let queued = Shape { in_flight: BDP + 10_000, ..ROUND };
+        let queued = Shape {
+            in_flight: BDP + 10_000,
+            ..ROUND
+        };
         let mut drive = probing();
         for _ in 0..3 {
             drive.ack(queued);
         }
         assert_eq!(drive.bbr.state, State::ProbeBwDown);
-        drive.ack(Shape { after: drive.bbr.bw_probe_wait, ..queued });
+        drive.ack(Shape {
+            after: drive.bbr.bw_probe_wait,
+            ..queued
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwDown);
-        drive.ack(Shape { after: ms(1), ..queued });
+        drive.ack(Shape {
+            after: ms(1),
+            ..queued
+        });
         assert_eq!(drive.bbr.state, State::ProbeBwRefill);
     }
 
@@ -1515,55 +1798,107 @@ mod tests {
         // One packet of a hundred is within what is tolerated.
         let mut drive = probing();
         drive.lose(1000, 100_000, false);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm), (State::ProbeBwUp, UNBOUNDED));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.inflight_longterm),
+            (State::ProbeBwUp, UNBOUNDED)
+        );
         // Three are not. The loss passed 2% when 97,000 + 0.02 * 97,000 / 0.98 bytes were
         // in flight.
         drive.lose(3000, 100_000, false);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm, drive.bbr.bw_probe_samples), (State::ProbeBwDown, 98_979, false));
+        assert_eq!(
+            (
+                drive.bbr.state,
+                drive.bbr.inflight_longterm,
+                drive.bbr.bw_probe_samples
+            ),
+            (State::ProbeBwDown, 98_979, false)
+        );
         // One answer to a probe.
         drive.lose(9000, 50_000, false);
         assert_eq!(drive.bbr.inflight_longterm, 98_979);
         // The window is bounded, and ProbeBW_DOWN lasts until 15% of the bound are free.
-        drive.ack(Shape { in_flight: 84_134, ..ROUND });
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeBwDown, 98_979));
+        drive.ack(Shape {
+            in_flight: 84_134,
+            ..ROUND
+        });
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeBwDown, 98_979)
+        );
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeBwCruise, 84_133));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeBwCruise, 84_133)
+        );
         // Little lost with more in flight than the bound: the bound was too low.
-        drive.ack(Shape { tx_in_flight: 120_000, span_lost: 2400, ..ROUND });
+        drive.ack(Shape {
+            tx_in_flight: 120_000,
+            span_lost: 2400,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.inflight_longterm, 120_000);
-        drive.ack(Shape { tx_in_flight: 130_000, span_lost: 2601, ..ROUND });
+        drive.ack(Shape {
+            tx_in_flight: 130_000,
+            span_lost: 2601,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.inflight_longterm, 120_000);
 
         // A bound below what the path holds: the headroom is what ProbeBW_DOWN waits for.
         let mut drive = probing();
         drive.lose(3000, 60_000, false);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm), (State::ProbeBwDown, 58_163));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.inflight_longterm),
+            (State::ProbeBwDown, 58_163)
+        );
         drive.ack(ROUND);
         assert_eq!(drive.bbr.state, State::ProbeBwDown);
-        drive.ack(Shape { in_flight: 49_439, ..ROUND });
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeBwCruise, 49_439));
+        drive.ack(Shape {
+            in_flight: 49_439,
+            ..ROUND
+        });
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeBwCruise, 49_439)
+        );
 
         // Never less than seven tenths of what the connection aimed at: the 50 packets the
         // path holds.
         let mut drive = probing();
         drive.lose(1000, 20_000, false);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm), (State::ProbeBwDown, 35_000));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.inflight_longterm),
+            (State::ProbeBwDown, 35_000)
+        );
 
         // Data sent while the application had little to send ends the probe and sets no
         // bound.
         let mut drive = probing();
         drive.lose(3000, 100_000, true);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm), (State::ProbeBwDown, UNBOUNDED));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.inflight_longterm),
+            (State::ProbeBwDown, UNBOUNDED)
+        );
     }
 
     #[test]
     fn the_loss_of_a_stretch_passes_the_tolerated_share_in_its_middle() {
         // 100 packets in flight after a stretch of ten, nothing lost before: 2% of what was
         // in flight were lost 1837 bytes into it.
-        let lost = Lost { bytes: 10_000, tx_in_flight: 100_000, lost_since: 10_000, app_limited: false };
+        let lost = Lost {
+            bytes: 10_000,
+            tx_in_flight: 100_000,
+            lost_since: 10_000,
+            app_limited: false,
+        };
         assert_eq!(inflight_at_loss(&lost), 91_836);
         // Too much was lost before it already.
-        let lost = Lost { bytes: 10_000, tx_in_flight: 100_000, lost_since: 15_000, app_limited: false };
+        let lost = Lost {
+            bytes: 10_000,
+            tx_in_flight: 100_000,
+            lost_since: 15_000,
+            app_limited: false,
+        };
         assert_eq!(inflight_at_loss(&lost), 90_000);
         assert!(inflight_too_high(2001, 100_000));
         assert!(!inflight_too_high(2000, 100_000));
@@ -1576,101 +1911,232 @@ mod tests {
         drive.ack(ROUND);
         drive.refill(ROUND);
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm, drive.bbr.window()), (State::ProbeBwUp, 98_979, 98_979));
+        assert_eq!(
+            (
+                drive.bbr.state,
+                drive.bbr.inflight_longterm,
+                drive.bbr.window()
+            ),
+            (State::ProbeBwUp, 98_979, 98_979)
+        );
         // Every round trip acknowledges 50 packets, half of the window: half a packet more
         // in the first, then one, two, four.
-        let full = Shape { window_limited: true, in_flight: 98_000, ..ROUND };
+        let full = Shape {
+            window_limited: true,
+            in_flight: 98_000,
+            ..ROUND
+        };
         let mut bounds = Vec::new();
         for _ in 0..4 {
             drive.spread(full);
             bounds.push(drive.bbr.inflight_longterm);
-            assert_eq!((drive.bbr.state, drive.bbr.window), (State::ProbeBwUp, drive.bbr.inflight_longterm));
+            assert_eq!(
+                (drive.bbr.state, drive.bbr.window),
+                (State::ProbeBwUp, drive.bbr.inflight_longterm)
+            );
         }
         assert_eq!(bounds, [99_499, 100_521, 102_521, 106_687]);
         // The rate did not grow in these rounds, but it was the bound that kept it from
         // growing. A window that is not used up to the bound leaves the bound alone, and
         // three rounds end the probe.
-        let free = Shape { window_limited: false, ..full };
+        let free = Shape {
+            window_limited: false,
+            ..full
+        };
         drive.spread(free);
         drive.spread(free);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm), (State::ProbeBwUp, 106_687));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.inflight_longterm),
+            (State::ProbeBwUp, 106_687)
+        );
         drive.spread(free);
-        assert_eq!((drive.bbr.state, drive.bbr.inflight_longterm), (State::ProbeBwDown, 106_687));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.inflight_longterm),
+            (State::ProbeBwDown, 106_687)
+        );
     }
 
     #[test]
     fn loss_while_not_probing_lowers_the_short_term_bounds_and_the_next_probe_lifts_them() {
         let mut drive = cruising();
         // A round at eight tenths of the rate, without loss: nothing changes.
-        let slow = Shape { rate: RATE * 8 / 10, ..ROUND };
+        let slow = Shape {
+            rate: RATE * 8 / 10,
+            ..ROUND
+        };
         drive.ack(slow);
-        assert_eq!((drive.bbr.bw, drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm), (RATE, UNBOUNDED, UNBOUNDED));
+        assert_eq!(
+            (
+                drive.bbr.bw,
+                drive.bbr.bw_shortterm,
+                drive.bbr.inflight_shortterm
+            ),
+            (RATE, UNBOUNDED, UNBOUNDED)
+        );
         // With loss: down to what the round delivered, and not below seven tenths of the
         // rate and of the window of 150 packets.
         drive.lose(1000, 50_000, false);
         assert_eq!(drive.bbr.bw_shortterm, UNBOUNDED);
         drive.ack(slow);
-        assert_eq!((drive.bbr.bw, drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm), (1_000_000, 1_000_000, 105_000));
-        assert_eq!((drive.bbr.max_bw, drive.bbr.pacing_rate(), drive.bbr.window()), (RATE, Some(990_000), 105_000));
+        assert_eq!(
+            (
+                drive.bbr.bw,
+                drive.bbr.bw_shortterm,
+                drive.bbr.inflight_shortterm
+            ),
+            (1_000_000, 1_000_000, 105_000)
+        );
+        assert_eq!(
+            (
+                drive.bbr.max_bw,
+                drive.bbr.pacing_rate(),
+                drive.bbr.window()
+            ),
+            (RATE, Some(990_000), 105_000)
+        );
         // Seven tenths of the bounds when a round with loss delivered less than that.
-        let slower = Shape { rate: RATE / 2, ..ROUND };
+        let slower = Shape {
+            rate: RATE / 2,
+            ..ROUND
+        };
         drive.ack(slower);
-        assert_eq!((drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm), (1_000_000, 105_000));
+        assert_eq!(
+            (drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm),
+            (1_000_000, 105_000)
+        );
         drive.lose(1000, 50_000, false);
         drive.ack(slower);
-        assert_eq!((drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm, drive.bbr.window()), (700_000, 73_500, 73_500));
+        assert_eq!(
+            (
+                drive.bbr.bw_shortterm,
+                drive.bbr.inflight_shortterm,
+                drive.bbr.window()
+            ),
+            (700_000, 73_500, 73_500)
+        );
         // The probe starts from the long-term model.
         drive.refill(ROUND);
-        assert_eq!((drive.bbr.bw, drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm), (RATE, UNBOUNDED, UNBOUNDED));
+        assert_eq!(
+            (
+                drive.bbr.bw,
+                drive.bbr.bw_shortterm,
+                drive.bbr.inflight_shortterm
+            ),
+            (RATE, UNBOUNDED, UNBOUNDED)
+        );
     }
 
     #[test]
     fn five_seconds_without_a_shorter_round_trip_bring_probe_rtt() {
         let mut drive = cruising();
         let measured = drive.bbr.probe_rtt_min_stamp;
-        drive.ack(Shape { after: (measured + PROBE_RTT_INTERVAL).since(drive.now), ..ROUND });
+        drive.ack(Shape {
+            after: (measured + PROBE_RTT_INTERVAL).since(drive.now),
+            ..ROUND
+        });
         assert_ne!(drive.bbr.state, State::ProbeRtt);
         // Half of what the path holds stays in the window.
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.window(), drive.bbr.pacing_rate()), (State::ProbeRtt, 25_000, Some(1_237_500)));
-        assert_eq!((drive.bbr.prior_cwnd, drive.bbr.probe_rtt_done_stamp), (150_000, None));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window(), drive.bbr.pacing_rate()),
+            (State::ProbeRtt, 25_000, Some(1_237_500))
+        );
+        assert_eq!(
+            (drive.bbr.prior_cwnd, drive.bbr.probe_rtt_done_stamp),
+            (150_000, None)
+        );
         // Once no more is in flight, 200 ms and a round trip have to pass.
-        let packet = Shape { bytes: MSS, ends_round: false, after: ms(1), ..ROUND };
-        drive.ack(Shape { in_flight: 26_000, ..packet });
+        let packet = Shape {
+            bytes: MSS,
+            ends_round: false,
+            after: ms(1),
+            ..ROUND
+        };
+        drive.ack(Shape {
+            in_flight: 26_000,
+            ..packet
+        });
         assert_eq!(drive.bbr.probe_rtt_done_stamp, None);
-        drive.ack(Shape { in_flight: 25_000, ..packet });
+        drive.ack(Shape {
+            in_flight: 25_000,
+            ..packet
+        });
         let done = drive.now + PROBE_RTT_DURATION;
         assert_eq!(drive.bbr.probe_rtt_done_stamp, Some(done));
         // The round trip is over when the 200 ms are: a moment more ends ProbeRTT.
-        let mut other = Drive { bbr: drive.bbr.clone(), ..drive };
-        other.ack(Shape { in_flight: 25_000, ends_round: true, after: ms(200), ..packet });
+        let mut other = Drive {
+            bbr: drive.bbr.clone(),
+            ..drive
+        };
+        other.ack(Shape {
+            in_flight: 25_000,
+            ends_round: true,
+            after: ms(200),
+            ..packet
+        });
         assert_eq!(other.bbr.state, State::ProbeRtt);
-        other.ack(Shape { in_flight: 25_000, ..packet });
+        other.ack(Shape {
+            in_flight: 25_000,
+            ..packet
+        });
         assert_eq!(other.bbr.state, State::ProbeBwCruise);
         // The 200 ms are over before the round trip is.
-        drive.ack(Shape { in_flight: 25_000, after: ms(201), ..packet });
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeRtt, 25_000));
-        drive.ack(Shape { in_flight: 25_000, ends_round: true, ..packet });
+        drive.ack(Shape {
+            in_flight: 25_000,
+            after: ms(201),
+            ..packet
+        });
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeRtt, 25_000)
+        );
+        drive.ack(Shape {
+            in_flight: 25_000,
+            ends_round: true,
+            ..packet
+        });
         // The window is what it was, the connection cruises, and the next ProbeRTT is due
         // five seconds from now.
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeBwCruise, 150_000));
-        assert_eq!((drive.bbr.probe_rtt_min_stamp, drive.bbr.bw_shortterm), (drive.now, UNBOUNDED));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeBwCruise, 150_000)
+        );
+        assert_eq!(
+            (drive.bbr.probe_rtt_min_stamp, drive.bbr.bw_shortterm),
+            (drive.now, UNBOUNDED)
+        );
         // What was sent in ProbeRTT tells nothing of the rate of the path: the round that
         // ends next does not move the ProbeBW cycles on.
         let cycle = drive.bbr.cycle_count;
         assert_eq!(drive.bbr.ack_phase, AckPhase::ProbeStopping);
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.cycle_count, drive.bbr.ack_phase), (cycle, AckPhase::Settled));
+        assert_eq!(
+            (drive.bbr.cycle_count, drive.bbr.ack_phase),
+            (cycle, AckPhase::Settled)
+        );
     }
 
     #[test]
     fn a_shorter_round_trip_puts_probe_rtt_off() {
         let mut drive = cruising();
-        drive.ack(Shape { after: ms(4000), rtt: ms(39), ..ROUND });
-        assert_eq!((drive.bbr.min_rtt, drive.bbr.probe_rtt_min_stamp), (Some(ms(39)), drive.now));
-        drive.ack(Shape { after: ms(2000), ..ROUND });
+        drive.ack(Shape {
+            after: ms(4000),
+            rtt: ms(39),
+            ..ROUND
+        });
+        assert_eq!(
+            (drive.bbr.min_rtt, drive.bbr.probe_rtt_min_stamp),
+            (Some(ms(39)), drive.now)
+        );
+        drive.ack(Shape {
+            after: ms(2000),
+            ..ROUND
+        });
         assert_ne!(drive.bbr.state, State::ProbeRtt);
-        drive.ack(Shape { after: ms(3001), ..ROUND });
+        drive.ack(Shape {
+            after: ms(3001),
+            ..ROUND
+        });
         assert_eq!(drive.bbr.state, State::ProbeRtt);
     }
 
@@ -1678,11 +2144,30 @@ mod tests {
     fn probe_rtt_before_the_path_was_found_to_be_full_returns_to_startup() {
         let mut drive = Drive::new();
         drive.ack(QUEUED);
-        drive.ack(Shape { after: ms(5001), ..QUEUED });
-        assert_eq!((drive.bbr.state, drive.bbr.window(), drive.bbr.prior_cwnd), (State::ProbeRtt, 25_000, 60_000));
-        drive.ack(Shape { bytes: MSS, in_flight: 20_000, ends_round: false, ..ROUND });
-        drive.ack(Shape { bytes: MSS, in_flight: 20_000, after: ms(201), ..ROUND });
-        assert_eq!((drive.bbr.state, drive.bbr.full_bw_reached), (State::Startup, false));
+        drive.ack(Shape {
+            after: ms(5001),
+            ..QUEUED
+        });
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window(), drive.bbr.prior_cwnd),
+            (State::ProbeRtt, 25_000, 60_000)
+        );
+        drive.ack(Shape {
+            bytes: MSS,
+            in_flight: 20_000,
+            ends_round: false,
+            ..ROUND
+        });
+        drive.ack(Shape {
+            bytes: MSS,
+            in_flight: 20_000,
+            after: ms(201),
+            ..ROUND
+        });
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.full_bw_reached),
+            (State::Startup, false)
+        );
         assert!(drive.bbr.window() >= 60_000);
     }
 
@@ -1691,14 +2176,35 @@ mod tests {
         let mut drive = Drive::new();
         let began = drive.now;
         drive.ack(QUEUED);
-        assert_eq!((drive.bbr.min_rtt, drive.bbr.min_rtt_stamp), (Some(RTT), began));
+        assert_eq!(
+            (drive.bbr.min_rtt, drive.bbr.min_rtt_stamp),
+            (Some(RTT), began)
+        );
         // Six seconds on the round trips take 60 ms: ProbeRTT looks for a shorter one.
-        drive.ack(Shape { after: ms(6000), rtt: ms(60), ..QUEUED });
+        drive.ack(Shape {
+            after: ms(6000),
+            rtt: ms(60),
+            ..QUEUED
+        });
         let measured = drive.now;
-        assert_eq!((drive.bbr.min_rtt, drive.bbr.probe_rtt_min_delay, drive.bbr.state), (Some(RTT), Some(ms(60)), State::ProbeRtt));
+        assert_eq!(
+            (
+                drive.bbr.min_rtt,
+                drive.bbr.probe_rtt_min_delay,
+                drive.bbr.state
+            ),
+            (Some(RTT), Some(ms(60)), State::ProbeRtt)
+        );
         // Ten seconds after the 40 ms were measured they no longer count.
-        drive.ack(Shape { after: ms(4000), rtt: ms(60), ..QUEUED });
-        assert_eq!((drive.bbr.min_rtt, drive.bbr.min_rtt_stamp), (Some(ms(60)), measured));
+        drive.ack(Shape {
+            after: ms(4000),
+            rtt: ms(60),
+            ..QUEUED
+        });
+        assert_eq!(
+            (drive.bbr.min_rtt, drive.bbr.min_rtt_stamp),
+            (Some(ms(60)), measured)
+        );
     }
 
     #[test]
@@ -1708,8 +2214,15 @@ mod tests {
         assert_eq!((drive.bbr.window(), drive.bbr.prior_cwnd), (1000, 150_000));
         // The timer runs out again with nothing acknowledged, on a path that takes smaller
         // packets by now: one of those, and the window to come back to is the same.
-        let smaller = Sender { mss: 600, ..drive.sender(0) };
-        drive.bbr.on_congestion(drive.now, CongestionEvent::Timeout { repeated: true }, &smaller);
+        let smaller = Sender {
+            mss: 600,
+            ..drive.sender(0)
+        };
+        drive.bbr.on_congestion(
+            drive.now,
+            CongestionEvent::Timeout { repeated: true },
+            &smaller,
+        );
         assert_eq!((drive.bbr.window(), drive.bbr.prior_cwnd), (600, 150_000));
         drive.congestion(CongestionEvent::Timeout { repeated: true }, 0);
         assert_eq!(drive.bbr.window(), 1000);
@@ -1727,12 +2240,18 @@ mod tests {
 
     #[test]
     fn a_repair_leaves_the_window_to_the_model_and_ends_with_the_window_it_began_with() {
-        let slow = Shape { rate: RATE * 8 / 10, ..ROUND };
+        let slow = Shape {
+            rate: RATE * 8 / 10,
+            ..ROUND
+        };
         let mut drive = cruising();
         drive.ack(slow);
         drive.lose(1000, 50_000, false);
         drive.congestion(CongestionEvent::Loss, 49_000);
-        assert_eq!((drive.bbr.window(), drive.bbr.prior_cwnd), (150_000, 150_000));
+        assert_eq!(
+            (drive.bbr.window(), drive.bbr.prior_cwnd),
+            (150_000, 150_000)
+        );
         // The round with the loss bounds the window.
         drive.ack(slow);
         assert_eq!(drive.bbr.window(), 105_000);
@@ -1759,8 +2278,18 @@ mod tests {
         drive.congestion(CongestionEvent::Ecn, 50_000);
         drive.bbr.on_recovered(drive.now, false);
         drive.ack(ROUND);
-        assert_eq!((drive.bbr.state, drive.bbr.window(), drive.bbr.pacing_rate()), (State::ProbeBwCruise, 150_000, Some(1_237_500)));
-        assert_eq!((drive.bbr.bw_shortterm, drive.bbr.inflight_shortterm, drive.bbr.inflight_longterm), (UNBOUNDED, UNBOUNDED, UNBOUNDED));
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window(), drive.bbr.pacing_rate()),
+            (State::ProbeBwCruise, 150_000, Some(1_237_500))
+        );
+        assert_eq!(
+            (
+                drive.bbr.bw_shortterm,
+                drive.bbr.inflight_shortterm,
+                drive.bbr.inflight_longterm
+            ),
+            (UNBOUNDED, UNBOUNDED, UNBOUNDED)
+        );
     }
 
     #[test]
@@ -1779,15 +2308,24 @@ mod tests {
 
     #[test]
     fn the_largest_rate_of_the_last_two_cycles_is_the_rate_of_the_path() {
-        let half = Shape { rate: RATE / 2, ..ROUND };
+        let half = Shape {
+            rate: RATE / 2,
+            ..ROUND
+        };
         let cycle = |drive: &mut Drive| {
             drive.refill(half);
             drive.ack(half);
             for _ in 0..4 {
-                drive.ack(Shape { in_flight: BDP + 10_000, ..half });
+                drive.ack(Shape {
+                    in_flight: BDP + 10_000,
+                    ..half
+                });
             }
             assert_eq!(drive.bbr.state, State::ProbeBwDown);
-            drive.ack(Shape { in_flight: 10_000, ..half });
+            drive.ack(Shape {
+                in_flight: 10_000,
+                ..half
+            });
             assert_eq!(drive.bbr.state, State::ProbeBwCruise);
         };
         let mut drive = cruising();
@@ -1795,21 +2333,42 @@ mod tests {
         let began = drive.bbr.cycle_count;
         // The path has become half as fast. A cycle on its old rate is still remembered.
         cycle(&mut drive);
-        assert_eq!((drive.bbr.cycle_count, drive.bbr.max_bw, drive.bbr.bw), (began + 1, RATE, RATE));
+        assert_eq!(
+            (drive.bbr.cycle_count, drive.bbr.max_bw, drive.bbr.bw),
+            (began + 1, RATE, RATE)
+        );
         // Another cycle on it is not.
         cycle(&mut drive);
-        assert_eq!((drive.bbr.cycle_count, drive.bbr.max_bw, drive.bbr.bw), (began + 2, RATE / 2, RATE / 2));
+        assert_eq!(
+            (drive.bbr.cycle_count, drive.bbr.max_bw, drive.bbr.bw),
+            (began + 2, RATE / 2, RATE / 2)
+        );
     }
 
     #[test]
     fn a_rate_measured_while_the_application_had_little_to_send_counts_only_if_it_is_larger() {
         let mut drive = cruising();
-        drive.ack(Shape { rate: RATE / 2, app_limited: true, ..ROUND });
-        drive.ack(Shape { rate: RATE / 2, app_limited: true, ..ROUND });
+        drive.ack(Shape {
+            rate: RATE / 2,
+            app_limited: true,
+            ..ROUND
+        });
+        drive.ack(Shape {
+            rate: RATE / 2,
+            app_limited: true,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.max_bw_filter.samples, [(0, RATE)]);
-        drive.ack(Shape { rate: RATE / 2, ..ROUND });
+        drive.ack(Shape {
+            rate: RATE / 2,
+            ..ROUND
+        });
         assert_eq!(drive.bbr.max_bw_filter.samples, [(0, RATE), (1, RATE / 2)]);
-        drive.ack(Shape { rate: 2 * RATE, app_limited: true, ..ROUND });
+        drive.ack(Shape {
+            rate: 2 * RATE,
+            app_limited: true,
+            ..ROUND
+        });
         assert_eq!((drive.bbr.max_bw, drive.bbr.bw), (2 * RATE, 2 * RATE));
     }
 
@@ -1817,25 +2376,60 @@ mod tests {
     fn acknowledgments_that_come_in_bursts_widen_the_window() {
         // Acknowledgments at the rate of the path, a quarter of a round trip apart: none
         // brings more than the rate accounts for since the one before.
-        let steady = Shape { bytes: 12_500, after: ms(10), ..ROUND };
+        let steady = Shape {
+            bytes: 12_500,
+            after: ms(10),
+            ..ROUND
+        };
         let mut drive = cruising();
-        drive.ack(Shape { after: ms(100), ..steady });
+        drive.ack(Shape {
+            after: ms(100),
+            ..steady
+        });
         for _ in 0..10 {
             drive.ack(steady);
         }
-        assert_eq!((drive.bbr.extra_acked, drive.bbr.max_inflight, drive.bbr.window()), (12_500, 112_500, 112_500));
+        assert_eq!(
+            (
+                drive.bbr.extra_acked,
+                drive.bbr.max_inflight,
+                drive.bbr.window()
+            ),
+            (12_500, 112_500, 112_500)
+        );
         // 60 packets a millisecond later: all but the 1250 bytes of that millisecond are
         // more, on top of the last acknowledgment.
-        drive.ack(Shape { bytes: 60_000, after: ms(1), ..ROUND });
-        assert_eq!((drive.bbr.extra_acked, drive.bbr.max_inflight, drive.bbr.window()), (71_250, 171_250, 171_250));
+        drive.ack(Shape {
+            bytes: 60_000,
+            after: ms(1),
+            ..ROUND
+        });
+        assert_eq!(
+            (
+                drive.bbr.extra_acked,
+                drive.bbr.max_inflight,
+                drive.bbr.window()
+            ),
+            (71_250, 171_250, 171_250)
+        );
         // Ten round trips later the burst is forgotten.
-        drive.ack(Shape { after: ms(100), ..steady });
+        drive.ack(Shape {
+            after: ms(100),
+            ..steady
+        });
         for _ in 0..8 {
             drive.ack(steady);
         }
         assert_eq!(drive.bbr.extra_acked, 71_250);
         drive.ack(steady);
-        assert_eq!((drive.bbr.extra_acked, drive.bbr.max_inflight, drive.bbr.window()), (12_500, 112_500, 112_500));
+        assert_eq!(
+            (
+                drive.bbr.extra_acked,
+                drive.bbr.max_inflight,
+                drive.bbr.window()
+            ),
+            (12_500, 112_500, 112_500)
+        );
     }
 
     #[test]
@@ -1846,10 +2440,20 @@ mod tests {
         // Data in flight, or an application that was never out of data: no restart.
         drive.send(1000, true);
         drive.send(0, false);
-        assert_eq!((drive.bbr.pacing_rate(), drive.bbr.idle_restart), (Some(1_546_875), false));
+        assert_eq!(
+            (drive.bbr.pacing_rate(), drive.bbr.idle_restart),
+            (Some(1_546_875), false)
+        );
         drive.now += ms(500);
         drive.send(0, true);
-        assert_eq!((drive.bbr.pacing_rate(), drive.bbr.idle_restart, drive.bbr.window()), (Some(1_237_500), true, window));
+        assert_eq!(
+            (
+                drive.bbr.pacing_rate(),
+                drive.bbr.idle_restart,
+                drive.bbr.window()
+            ),
+            (Some(1_237_500), true, window)
+        );
         assert_eq!(drive.bbr.extra_acked_interval_start, drive.now);
         drive.ack(ROUND);
         assert!(!drive.bbr.idle_restart);
@@ -1858,7 +2462,10 @@ mod tests {
         drive.send(0, true);
         drive.ack(ROUND);
         assert_ne!(drive.bbr.state, State::ProbeRtt);
-        assert_eq!((drive.bbr.probe_rtt_min_stamp, drive.bbr.idle_restart), (drive.now, false));
+        assert_eq!(
+            (drive.bbr.probe_rtt_min_stamp, drive.bbr.idle_restart),
+            (drive.now, false)
+        );
         drive.ack(ROUND);
         assert_ne!(drive.bbr.state, State::ProbeRtt);
     }
@@ -1866,16 +2473,34 @@ mod tests {
     #[test]
     fn a_connection_that_idles_in_probe_rtt_leaves_it_when_it_sends_again() {
         let mut drive = cruising();
-        drive.ack(Shape { after: ms(5000), ..ROUND });
-        drive.ack(Shape { bytes: MSS, in_flight: 20_000, ends_round: false, ..ROUND });
-        assert_eq!((drive.bbr.state, drive.bbr.window()), (State::ProbeRtt, 25_000));
+        drive.ack(Shape {
+            after: ms(5000),
+            ..ROUND
+        });
+        drive.ack(Shape {
+            bytes: MSS,
+            in_flight: 20_000,
+            ends_round: false,
+            ..ROUND
+        });
+        assert_eq!(
+            (drive.bbr.state, drive.bbr.window()),
+            (State::ProbeRtt, 25_000)
+        );
         // Too early.
         drive.now += ms(200);
         drive.send(0, false);
         assert_eq!(drive.bbr.state, State::ProbeRtt);
         drive.now += ms(1);
         drive.send(0, false);
-        assert_eq!((drive.bbr.state, drive.bbr.window(), drive.bbr.probe_rtt_min_stamp), (State::ProbeBwCruise, 150_000, drive.now));
+        assert_eq!(
+            (
+                drive.bbr.state,
+                drive.bbr.window(),
+                drive.bbr.probe_rtt_min_stamp
+            ),
+            (State::ProbeBwCruise, 150_000, drive.now)
+        );
     }
 
     #[test]
@@ -1887,13 +2512,25 @@ mod tests {
             (bbr.bw_probe_wait, bbr.rounds_since_bw_probe)
         };
         let picks: Vec<_> = (0..100).map(pick).collect();
-        assert!(picks.iter().all(|(wait, rounds)| (ms(2000)..ms(3000)).contains(wait) && *rounds <= 1));
-        assert!(picks.iter().any(|(_, rounds)| *rounds == 0) && picks.iter().any(|(_, rounds)| *rounds == 1));
+        assert!(
+            picks
+                .iter()
+                .all(|(wait, rounds)| (ms(2000)..ms(3000)).contains(wait) && *rounds <= 1)
+        );
+        assert!(
+            picks.iter().any(|(_, rounds)| *rounds == 0)
+                && picks.iter().any(|(_, rounds)| *rounds == 1)
+        );
         let mut waits: Vec<_> = picks.iter().map(|(wait, _)| *wait).collect();
         waits.sort();
         waits.dedup();
         assert_eq!(waits.len(), 100);
-        assert!(waits[0] < ms(2050) && waits[99] > ms(2950), "{:?} to {:?}", waits[0], waits[99]);
+        assert!(
+            waits[0] < ms(2050) && waits[99] > ms(2950),
+            "{:?} to {:?}",
+            waits[0],
+            waits[99]
+        );
         assert_eq!(pick(42), pick(42));
     }
 
@@ -2018,7 +2655,10 @@ mod tests {
 
         /// CheckIfApplicationLimited() (draft, section 4.1.2.4).
         fn check_app_limited(&mut self) {
-            if self.backlog < u64::from(MSS) && self.resend.is_empty() && self.in_flight < self.bbr.window() {
+            if self.backlog < u64::from(MSS)
+                && self.resend.is_empty()
+                && self.in_flight < self.bbr.window()
+            {
                 self.app_limited = (self.delivered + u64::from(self.in_flight)).max(1);
             }
         }
@@ -2045,7 +2685,11 @@ mod tests {
         fn run(&mut self, until: Instant, mut watch: impl FnMut(&Path)) {
             loop {
                 let acknowledged = self.packets.iter().find_map(|packet| packet.acknowledged);
-                let send = if self.may_send() { Some(self.next_send.max(self.now)) } else { None };
+                let send = if self.may_send() {
+                    Some(self.next_send.max(self.now))
+                } else {
+                    None
+                };
                 let timeout = match (acknowledged, self.packets.back()) {
                     (None, Some(last)) => Some(last.sent + TIMEOUT),
                     _ => None,
@@ -2111,11 +2755,14 @@ mod tests {
         /// Counts the packets up to `count` as lost and tells the controller of the stretch.
         fn lose(&mut self, count: usize, flight: u32) {
             let dropped: Vec<Packet> = self.packets.drain(..count).collect();
-            let (Some(first), Some(last)) = (dropped.first(), dropped.last()) else { return };
+            let (Some(first), Some(last)) = (dropped.first(), dropped.last()) else {
+                return;
+            };
             let bytes = dropped.len() as u32 * MSS;
             self.in_flight -= bytes;
             self.lost += u64::from(bytes);
-            self.resend.extend(dropped.iter().map(|packet| packet.number));
+            self.resend
+                .extend(dropped.iter().map(|packet| packet.number));
             let lost = Lost {
                 bytes,
                 tx_in_flight: last.tx_in_flight,
@@ -2129,7 +2776,11 @@ mod tests {
         /// How many bytes of the packets before `point` are still to be delivered.
         fn unrepaired(&self, point: u64) -> u64 {
             let waiting = self.resend.iter().filter(|number| **number < point).count();
-            let flying = self.packets.iter().filter(|packet| packet.number < point).count();
+            let flying = self
+                .packets
+                .iter()
+                .filter(|packet| packet.number < point)
+                .count();
             (waiting + flying) as u64 * u64::from(MSS)
         }
 
@@ -2138,8 +2789,15 @@ mod tests {
         fn acknowledge(&mut self) {
             self.check_app_limited();
             let flight = self.in_flight;
-            let arrived = self.packets.iter().position(|packet| packet.acknowledged.is_some()).expect("an acknowledgment is due");
-            let packet = self.packets.remove(arrived).expect("the packet is in flight");
+            let arrived = self
+                .packets
+                .iter()
+                .position(|packet| packet.acknowledged.is_some())
+                .expect("an acknowledgment is due");
+            let packet = self
+                .packets
+                .remove(arrived)
+                .expect("the packet is in flight");
             self.in_flight -= MSS;
             self.delivered += u64::from(MSS);
             self.delivered_time = self.now;
@@ -2149,7 +2807,8 @@ mod tests {
                 None if self.lost > lost_before => {
                     self.repair = Some((self.next_number, self.unrepaired(self.next_number)));
                     let sender = self.sender(flight);
-                    self.bbr.on_congestion(self.now, CongestionEvent::Loss, &sender);
+                    self.bbr
+                        .on_congestion(self.now, CongestionEvent::Loss, &sender);
                 }
                 Some((point, _)) => {
                     let unrepaired = self.unrepaired(point);
@@ -2167,10 +2826,14 @@ mod tests {
             if self.app_limited != 0 && self.delivered > self.app_limited {
                 self.app_limited = 0;
             }
-            let interval = packet.sent.since(packet.first_send_time).max(self.now.since(packet.delivered_time));
+            let interval = packet
+                .sent
+                .since(packet.first_send_time)
+                .max(self.now.since(packet.delivered_time));
             self.first_send_time = packet.sent;
             let span_delivered = self.delivered - packet.delivered;
-            let rate = (interval >= self.min_rtt).then(|| (u128::from(span_delivered) * 1_000_000_000 / interval.as_nanos()) as u64);
+            let rate = (interval >= self.min_rtt)
+                .then(|| (u128::from(span_delivered) * 1_000_000_000 / interval.as_nanos()) as u64);
             let sample = RateSample {
                 wire: Default::default(),
                 delivered: MSS,
@@ -2188,8 +2851,13 @@ mod tests {
                 ecn: false,
                 prior_in_flight: flight,
             };
-            let window_limited = self.window_used.is_some_and(|mark| packet.delivered <= mark);
-            let sender = Sender { window_limited, ..self.sender(flight) };
+            let window_limited = self
+                .window_used
+                .is_some_and(|mark| packet.delivered <= mark);
+            let sender = Sender {
+                window_limited,
+                ..self.sender(flight)
+            };
             self.bbr.on_ack(self.now, &sample, &sender);
         }
 
@@ -2201,7 +2869,11 @@ mod tests {
             self.timeouts += 1;
             self.repair = Some((self.next_number, self.unrepaired(self.next_number)));
             let sender = self.sender(flight);
-            self.bbr.on_congestion(self.now, CongestionEvent::Timeout { repeated: false }, &sender);
+            self.bbr.on_congestion(
+                self.now,
+                CongestionEvent::Timeout { repeated: false },
+                &sender,
+            );
         }
     }
 
@@ -2229,7 +2901,10 @@ mod tests {
         });
         // Nothing bounds what may be in flight, so ProbeBW_DOWN is over with the
         // acknowledgment that ends Drain.
-        assert_eq!(path.states[..3], [State::Startup, State::Drain, State::ProbeBwCruise]);
+        assert_eq!(
+            path.states[..3],
+            [State::Startup, State::Drain, State::ProbeBwCruise]
+        );
         // Startup has doubled its rate until three round trips brought no more: it knows the
         // rate of the bottleneck, and has queued up to twice what the path holds.
         let (at, max_bw, in_flight) = left_startup.unwrap();
@@ -2254,10 +2929,18 @@ mod tests {
         let (mut least, mut most, mut sum, mut count) = (u64::MAX, 0, 0, 0);
         let mut most_in_cruise = 0;
         path.run(seconds(5.0), |path| {
-            assert!(path.bbr.state.in_probe_bw(), "{:?} at {:?}", path.bbr.state, path.now);
+            assert!(
+                path.bbr.state.in_probe_bw(),
+                "{:?} at {:?}",
+                path.bbr.state,
+                path.now
+            );
             assert_eq!((path.bbr.max_bw, path.bbr.bw), (RATE, RATE));
             let in_flight = u64::from(path.in_flight);
-            assert!(in_flight <= u64::from(path.bbr.window()) && path.bbr.window <= path.bbr.max_inflight);
+            assert!(
+                in_flight <= u64::from(path.bbr.window())
+                    && path.bbr.window <= path.bbr.max_inflight
+            );
             least = least.min(in_flight);
             most = most.max(in_flight);
             sum += in_flight;
@@ -2267,17 +2950,31 @@ mod tests {
             }
         });
         // Through all four phases, and on to the next cycle.
-        let cycle = [State::ProbeBwCruise, State::ProbeBwRefill, State::ProbeBwUp, State::ProbeBwDown, State::ProbeBwCruise];
+        let cycle = [
+            State::ProbeBwCruise,
+            State::ProbeBwRefill,
+            State::ProbeBwUp,
+            State::ProbeBwDown,
+            State::ProbeBwCruise,
+        ];
         assert_eq!(path.states[2..7], cycle, "{:?}", path.states);
         // Between what the path holds, less the tenth that ProbeBW_DOWN paces below the
         // rate, and that 2.25 times over, with two packets, that ProbeBW_UP allows; on
         // the whole and while cruising, what the path holds.
         assert!(least >= bdp * 85 / 100, "{least}");
         assert!(most <= bdp * 225 / 100 + 3 * u64::from(MSS), "{most}");
-        assert!((bdp * 95 / 100..=bdp * 125 / 100).contains(&(sum / count)), "{}", sum / count);
+        assert!(
+            (bdp * 95 / 100..=bdp * 125 / 100).contains(&(sum / count)),
+            "{}",
+            sum / count
+        );
         assert!(most_in_cruise <= bdp + u64::from(MSS), "{most_in_cruise}");
         // The path is used: within 2% of all it could carry in four seconds.
-        assert!(path.delivered - delivered >= 4 * RATE * 98 / 100, "{}", path.delivered - delivered);
+        assert!(
+            path.delivered - delivered >= 4 * RATE * 98 / 100,
+            "{}",
+            path.delivered - delivered
+        );
         assert_eq!((path.lost, path.timeouts), (0, 0));
     }
 
@@ -2298,17 +2995,30 @@ mod tests {
         });
         // The shortest round trip was measured right at the start.
         let entered = entered.unwrap();
-        assert!((seconds(5.0)..seconds(5.1)).contains(&entered), "{entered:?}");
+        assert!(
+            (seconds(5.0)..seconds(5.1)).contains(&entered),
+            "{entered:?}"
+        );
         // Half of 1,250,000 bytes a second for 40 ms.
         assert_eq!(least_window, 25_000);
         assert!(least_in_flight <= 25_000, "{least_in_flight}");
         // 200 ms and a round trip once that little is in flight, then back to cruising with
         // the window from before.
         let (at, state, window) = left.unwrap();
-        assert!((ms(240)..ms(340)).contains(&at.since(entered)), "{:?}", at.since(entered));
+        assert!(
+            (ms(240)..ms(340)).contains(&at.since(entered)),
+            "{:?}",
+            at.since(entered)
+        );
         assert_eq!(state, State::ProbeBwCruise);
         assert!(window >= 100_000, "{window}");
-        assert_eq!(path.states.iter().filter(|state| **state == State::ProbeRtt).count(), 1);
+        assert_eq!(
+            path.states
+                .iter()
+                .filter(|state| **state == State::ProbeRtt)
+                .count(),
+            1
+        );
         assert_eq!((path.bbr.max_bw, path.lost), (RATE, 0));
     }
 
@@ -2337,9 +3047,16 @@ mod tests {
         let delivered = path.delivered;
         let mut most = 0;
         path.run(seconds(20.0), |path| most = most.max(path.in_flight));
-        assert!(u64::from(most) <= path.bdp() * 225 / 100 + 3 * u64::from(MSS), "{most}");
+        assert!(
+            u64::from(most) <= path.bdp() * 225 / 100 + 3 * u64::from(MSS),
+            "{most}"
+        );
         assert!(path.smoothed_rtt < RTT * 2, "{:?}", path.smoothed_rtt);
-        assert!(path.delivered - delivered >= 4 * (RATE / 2) * 97 / 100, "{}", path.delivered - delivered);
+        assert!(
+            path.delivered - delivered >= 4 * (RATE / 2) * 97 / 100,
+            "{}",
+            path.delivered - delivered
+        );
         assert_eq!(path.bbr.max_bw, RATE / 2);
     }
 
@@ -2351,7 +3068,13 @@ mod tests {
         let mut left_startup = None;
         path.run(seconds(2.0), |path| {
             if path.bbr.state != State::Startup && left_startup.is_none() {
-                left_startup = Some((path.now, path.bbr.full_bw_now, path.bbr.inflight_longterm, path.lost, path.repair.is_some()));
+                left_startup = Some((
+                    path.now,
+                    path.bbr.full_bw_now,
+                    path.bbr.inflight_longterm,
+                    path.lost,
+                    path.repair.is_some(),
+                ));
             }
         });
         let (at, plateau, inflight_longterm, lost, repairing) = left_startup.unwrap();
@@ -2360,12 +3083,19 @@ mod tests {
         assert!(at < seconds(0.6), "{at:?}");
         assert!(!plateau && repairing);
         assert!(lost >= 6000, "{lost}");
-        assert!((path.bdp() / 2..=path.bdp() * 2).contains(&inflight_longterm), "{inflight_longterm}");
+        assert!(
+            (path.bdp() / 2..=path.bdp() * 2).contains(&inflight_longterm),
+            "{inflight_longterm}"
+        );
         assert_eq!(path.states[..2], [State::Startup, State::Drain]);
         assert_eq!(path.timeouts, 0);
         // The connection goes on at the rate of the path.
         assert!(path.bbr.state.in_probe_bw());
-        assert!((10 * RATE * 9 / 10..=10 * RATE).contains(&path.bbr.max_bw), "{}", path.bbr.max_bw);
+        assert!(
+            (10 * RATE * 9 / 10..=10 * RATE).contains(&path.bbr.max_bw),
+            "{}",
+            path.bbr.max_bw
+        );
     }
 
     #[test]
@@ -2382,7 +3112,14 @@ mod tests {
         let stopped = path.now;
         path.run(stopped + ms(500), |_| {});
         assert_eq!((path.in_flight, path.bbr.max_bw), (0, RATE));
-        assert_eq!((path.bbr.state, path.bbr.pacing_rate(), path.app_limited != 0), (State::ProbeBwUp, Some(1_546_875), true));
+        assert_eq!(
+            (
+                path.bbr.state,
+                path.bbr.pacing_rate(),
+                path.app_limited != 0
+            ),
+            (State::ProbeBwUp, Some(1_546_875), true)
+        );
         let window = path.bbr.window();
         // Seven seconds later it has again: by then a ProbeRTT would be due.
         path.run(stopped + ms(7500), |_| {});
@@ -2395,16 +3132,29 @@ mod tests {
                 // The first packet: the pace is the rate, less the margin of 1%, and the
                 // window is what it was.
                 assert_eq!((path.in_flight, path.bbr.idle_restart), (MSS, true));
-                assert_eq!((path.bbr.pacing_rate(), path.bbr.window()), (Some(RATE * 99 / 100), window));
+                assert_eq!(
+                    (path.bbr.pacing_rate(), path.bbr.window()),
+                    (Some(RATE * 99 / 100), window)
+                );
             }
         });
         // The time without data stood in for ProbeRTT.
-        assert!(path.states[states..].iter().all(|state| state.in_probe_bw()), "{:?}", &path.states[states..]);
+        assert!(
+            path.states[states..]
+                .iter()
+                .all(|state| state.in_probe_bw()),
+            "{:?}",
+            &path.states[states..]
+        );
         assert!(!path.bbr.idle_restart);
         assert_eq!((path.bbr.max_bw, path.lost), (RATE, 0));
         // No slow start: but for the first round trip, the second has carried what the path
         // can.
-        assert!(path.delivered - delivered >= RATE * 93 / 100, "{}", path.delivered - delivered);
+        assert!(
+            path.delivered - delivered >= RATE * 93 / 100,
+            "{}",
+            path.delivered - delivered
+        );
     }
 
     #[test]
@@ -2424,8 +3174,17 @@ mod tests {
         let carried = path.delivered - delivered;
         assert!((2_400_000..=2_600_000).contains(&carried), "{carried}");
         // Ten seconds, four or more ProbeBW cycles and two ProbeRTTs later.
-        assert_eq!((path.bbr.max_bw, path.bbr.bw, path.bbr.cycle_count), (RATE, RATE, cycle));
-        assert!(path.states.iter().filter(|state| **state == State::ProbeRtt).count() >= 1);
+        assert_eq!(
+            (path.bbr.max_bw, path.bbr.bw, path.bbr.cycle_count),
+            (RATE, RATE, cycle)
+        );
+        assert!(
+            path.states
+                .iter()
+                .filter(|state| **state == State::ProbeRtt)
+                .count()
+                >= 1
+        );
         assert_eq!(path.lost, 0);
     }
 }

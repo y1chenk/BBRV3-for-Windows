@@ -1,10 +1,10 @@
 //! The stack: its configuration, which is replaced whole whenever it changes, and the state
 //! that everything else hangs on.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::collections::BTreeMap;
 use std::hash::BuildHasher;
 use std::net::SocketAddr;
-use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, PoisonError};
 
 use hashbrown::HashMap;
@@ -28,7 +28,6 @@ use crate::socket::icmp::{Echoes, IcmpSocket, Pings};
 use crate::socket::raw::{self, RawSocket};
 use crate::socket::tcp::{Connect, TcpListener};
 use crate::socket::udp::UdpSocket;
-use crate::udp::{self, UdpOptions};
 use crate::stats::{Counters, Stats, Traffic};
 use crate::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use crate::sync::{Mutex, RwLock};
@@ -39,6 +38,7 @@ use crate::tcp::probe::Probe;
 use crate::tcp::shard::{Alarm, ConnId, ShardCell};
 use crate::tcp::{TcpOptions, Tuple, demux, fastopen, pmtu};
 use crate::time::Instant;
+use crate::udp::{self, UdpOptions};
 use crate::wire::{ethernet, ndp};
 
 /// The interface that packets between local addresses pass through.
@@ -212,7 +212,12 @@ impl Iface {
     /// of another host that has it.
     pub fn solicited(&self, group: Ipv6Addr) -> bool {
         let of = |prefix: &Prefix| matches!(prefix.addr(), IpAddr::V6(addr) if ndp::solicited_node(addr) == group);
-        if self.addresses.iter().any(of) || self.pending.iter().any(|pending| pending.status == AddressStatus::Tentative && of(&pending.prefix)) {
+        if self.addresses.iter().any(of)
+            || self
+                .pending
+                .iter()
+                .any(|pending| pending.status == AddressStatus::Tentative && of(&pending.prefix))
+        {
             return true;
         }
         // An interface that stands in for prefixes listens for every address in them.
@@ -274,17 +279,31 @@ pub(crate) struct Config {
 
 impl Config {
     fn new(keys: &Keys) -> Config {
-        let state = Arc::new(IfaceState { ports: Box::new([]), counters: Counters::default(), link: None, groups: Mutex::default(), routers: Mutex::default(), taps: Taps::default() });
+        let state = Arc::new(IfaceState {
+            ports: Box::new([]),
+            counters: Counters::default(),
+            link: None,
+            groups: Mutex::default(),
+            routers: Mutex::default(),
+            taps: Taps::default(),
+        });
         let loopback = Iface {
             id: LOOPBACK,
             kind: Kind::Loopback,
             mtu: 65_535,
-            offload: Offload { tcp_segments: true, udp_segments: true, checksum: true },
+            offload: Offload {
+                tcp_segments: true,
+                udp_segments: true,
+                checksum: true,
+            },
             any_address: false,
             forwarding: false,
             proxy: Vec::new(),
             detect_conflicts: false,
-            addresses: vec![Prefix::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8).expect("eight bits fit"), Prefix::host(IpAddr::V6(Ipv6Addr::LOCALHOST))],
+            addresses: vec![
+                Prefix::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8).expect("eight bits fit"),
+                Prefix::host(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            ],
             pending: Vec::new(),
             groups: Vec::new(),
             advertise: None,
@@ -296,8 +315,16 @@ impl Config {
             hop_limit6: None,
             state,
         };
-        let mut config =
-            Config { version: 0, interfaces: vec![Some(Arc::new(loopback))], explicit: Vec::new(), learned: Vec::new(), routes: Routes::default(), local: HashMap::with_hasher(keys.tables), broadcasts: Vec::new(), hooks: Vec::new() };
+        let mut config = Config {
+            version: 0,
+            interfaces: vec![Some(Arc::new(loopback))],
+            explicit: Vec::new(),
+            learned: Vec::new(),
+            routes: Routes::default(),
+            local: HashMap::with_hasher(keys.tables),
+            broadcasts: Vec::new(),
+            hooks: Vec::new(),
+        };
         config.derive();
         config
     }
@@ -314,7 +341,13 @@ impl Config {
         }
         for iface in self.interfaces.iter().flatten() {
             for prefix in &iface.addresses {
-                routes.insert(prefix.network(), Hop { interface: iface.id, gateway: None });
+                routes.insert(
+                    prefix.network(),
+                    Hop {
+                        interface: iface.id,
+                        gateway: None,
+                    },
+                );
                 self.local.insert(prefix.addr(), iface.id);
                 if let Some(broadcast) = prefix.broadcast() {
                     self.broadcasts.push((broadcast, iface.id));
@@ -334,7 +367,8 @@ impl Config {
 
     /// The loopback interface.
     pub fn loopback(&self) -> &Arc<Iface> {
-        self.interface(LOOPBACK).expect("the loopback interface is never removed")
+        self.interface(LOOPBACK)
+            .expect("the loopback interface is never removed")
     }
 
     /// Whether `addr` is an address of the stack, and of which interface.
@@ -348,7 +382,11 @@ impl Config {
     /// Whether `addr` is a broadcast address: the limited one or that of a prefix of an
     /// interface.
     pub fn is_broadcast(&self, addr: Ipv4Addr) -> bool {
-        addr.is_broadcast() || self.broadcasts.iter().any(|(broadcast, _)| *broadcast == addr)
+        addr.is_broadcast()
+            || self
+                .broadcasts
+                .iter()
+                .any(|(broadcast, _)| *broadcast == addr)
     }
 }
 
@@ -368,7 +406,11 @@ pub struct Builder {
 
 impl std::fmt::Debug for Builder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Builder").field("memory_limit", &self.memory_limit).field("shards", &self.shards).field("connections", &self.connections).finish_non_exhaustive()
+        f.debug_struct("Builder")
+            .field("memory_limit", &self.memory_limit)
+            .field("shards", &self.shards)
+            .field("connections", &self.connections)
+            .finish_non_exhaustive()
     }
 }
 
@@ -398,7 +440,9 @@ impl Clock {
     /// The clock of the machine: it starts at zero now and counts on steadily.
     pub fn real() -> Clock {
         let start = std::time::Instant::now();
-        Clock::new(move || Instant::from_nanos(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)))
+        Clock::new(move || {
+            Instant::from_nanos(u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX))
+        })
     }
 
     /// What time it is.
@@ -467,7 +511,9 @@ impl Builder {
         assert!(self.shards > 0, "a stack has at least one shard");
         let keys = Keys::new(self.seed);
         let mut numbers = Numbers::new(self.seed);
-        let identifications = (0..IDENTIFICATIONS).map(|_| AtomicU32::new(numbers.next_u32())).collect();
+        let identifications = (0..IDENTIFICATIONS)
+            .map(|_| AtomicU32::new(numbers.next_u32()))
+            .collect();
         let config = Config::new(&keys);
         let alarm = Arc::new(Alarm::default());
         Stack {
@@ -481,12 +527,17 @@ impl Builder {
                 writer: Mutex::new(()),
                 icmp: Mutex::new(Limiter::new(now)),
                 identifications,
-                shards: (0..self.shards).map(|_| ShardCell::new(keys.tables, now, alarm.clone())).collect(),
+                shards: (0..self.shards)
+                    .map(|_| ShardCell::new(keys.tables, now, alarm.clone()))
+                    .collect(),
                 alarm,
                 listeners: Listeners::new(keys.tables),
                 ports: Mutex::new(Ports::new()),
                 connections: AtomicUsize::new(0),
-                limits: Limits { connections: self.connections, let_go: self.let_go },
+                limits: Limits {
+                    connections: self.connections,
+                    let_go: self.let_go,
+                },
                 let_go: Mutex::new(BTreeMap::new()),
                 let_go_order: AtomicU64::new(0),
                 probe: self.probe,
@@ -574,7 +625,10 @@ pub(crate) struct Limits {
 impl Inner {
     /// The configuration as it is now.
     pub fn config(&self) -> Arc<Config> {
-        self.config.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Replaces the configuration by what `change` makes of it.
@@ -604,7 +658,11 @@ impl Inner {
 
     /// Takes note of the moment a caller names; time does not go back.
     pub fn see(&self, now: Instant) -> Instant {
-        Instant::from_nanos(self.now.fetch_max(now.as_nanos(), Ordering::Relaxed).max(now.as_nanos()))
+        Instant::from_nanos(
+            self.now
+                .fetch_max(now.as_nanos(), Ordering::Relaxed)
+                .max(now.as_nanos()),
+        )
     }
 
     /// Which shard the connection between two ends lives in.
@@ -637,17 +695,43 @@ impl Inner {
 
     /// Notes what the interface `iface` has learned from the routers on its link, in place of
     /// what it had learned before. A configuration that says the same already stays as it is.
-    pub fn learned(&self, iface: u32, routes: Vec<(Prefix, Hop)>, deprecated: Vec<IpAddr>, dns: Vec<Ipv6Addr>, mtu6: Option<usize>, hop_limit6: Option<u8>) {
+    pub fn learned(
+        &self,
+        iface: u32,
+        routes: Vec<(Prefix, Hop)>,
+        deprecated: Vec<IpAddr>,
+        dns: Vec<Ipv6Addr>,
+        mtu6: Option<usize>,
+        hop_limit6: Option<u8>,
+    ) {
         let config = self.config();
-        let Some(known) = config.interface(iface) else { return };
-        let same_routes = config.learned.iter().filter(|(owner, ..)| *owner == iface).map(|(_, prefix, hop)| (*prefix, *hop)).eq(routes.iter().copied());
-        if same_routes && known.deprecated == deprecated && known.dns == dns && known.mtu6 == mtu6 && known.hop_limit6 == hop_limit6 {
+        let Some(known) = config.interface(iface) else {
+            return;
+        };
+        let same_routes = config
+            .learned
+            .iter()
+            .filter(|(owner, ..)| *owner == iface)
+            .map(|(_, prefix, hop)| (*prefix, *hop))
+            .eq(routes.iter().copied());
+        if same_routes
+            && known.deprecated == deprecated
+            && known.dns == dns
+            && known.mtu6 == mtu6
+            && known.hop_limit6 == hop_limit6
+        {
             return;
         }
         let _ = self.update(|config| {
             config.learned.retain(|(owner, ..)| *owner != iface);
-            config.learned.extend(routes.iter().map(|(prefix, hop)| (iface, *prefix, *hop)));
-            let slot = config.interfaces.get_mut(iface as usize).and_then(Option::as_mut).ok_or(Error::Closed)?;
+            config
+                .learned
+                .extend(routes.iter().map(|(prefix, hop)| (iface, *prefix, *hop)));
+            let slot = config
+                .interfaces
+                .get_mut(iface as usize)
+                .and_then(Option::as_mut)
+                .ok_or(Error::Closed)?;
             let mut changed = (**slot).clone();
             changed.deprecated = deprecated;
             changed.dns = dns;
@@ -665,16 +749,27 @@ impl Inner {
 
     /// A random number below `bound`.
     pub fn random_below(&self, bound: u64) -> u64 {
-        self.numbers.lock().unwrap_or_else(PoisonError::into_inner).below(bound)
+        self.numbers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .below(bound)
     }
 
     /// Notes what became of an address that the interface `iface` was taking into use: it is
     /// the interface's from now on, or another host has it.
     pub fn settle_address(&self, iface: u32, addr: IpAddr, status: AddressStatus) {
         let _ = self.update(|config| {
-            let slot = config.interfaces.get_mut(iface as usize).and_then(Option::as_mut).ok_or(Error::Closed)?;
+            let slot = config
+                .interfaces
+                .get_mut(iface as usize)
+                .and_then(Option::as_mut)
+                .ok_or(Error::Closed)?;
             let mut changed = (**slot).clone();
-            let at = changed.pending.iter().position(|pending| pending.prefix.addr() == addr).ok_or(Error::AddressNotAvailable)?;
+            let at = changed
+                .pending
+                .iter()
+                .position(|pending| pending.prefix.addr() == addr)
+                .ok_or(Error::AddressNotAvailable)?;
             match status {
                 AddressStatus::Assigned => {
                     let pending = changed.pending.remove(at);
@@ -697,7 +792,10 @@ pub struct Stack {
 impl std::fmt::Debug for Stack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let config = self.inner.config();
-        f.debug_struct("Stack").field("interfaces", &config.interfaces.iter().flatten().count()).field("routes", &config.routes.len()).finish_non_exhaustive()
+        f.debug_struct("Stack")
+            .field("interfaces", &config.interfaces.iter().flatten().count())
+            .field("routes", &config.routes.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -707,7 +805,17 @@ impl Stack {
     /// keys of the hash tables follow from the seed: a stack that faces a network needs one
     /// that nobody else knows, and a simulation gives the same one to get the same run.
     pub fn builder(seed: [u8; 32]) -> Builder {
-        Builder { seed, memory_limit: 256 << 20, pool: None, bounded_tcp: false, shards: 64, connections: 262_144, let_go: 16_384, clock: None, probe: None }
+        Builder {
+            seed,
+            memory_limit: 256 << 20,
+            pool: None,
+            bounded_tcp: false,
+            shards: 64,
+            connections: 262_144,
+            let_go: 16_384,
+            clock: None,
+            probe: None,
+        }
     }
 
     /// Adds an interface.
@@ -720,7 +828,14 @@ impl Stack {
             let id = config.interfaces.len() as u32;
             let ports = (0..builder.ports).map(|_| PortState::default()).collect();
             let link = matches!(builder.kind, Kind::Ethernet(_)).then(|| Link::new(keys.tables));
-            let state = Arc::new(IfaceState { ports, counters: Counters::default(), link, groups: Mutex::default(), routers: Mutex::default(), taps: Taps::default() });
+            let state = Arc::new(IfaceState {
+                ports,
+                counters: Counters::default(),
+                link,
+                groups: Mutex::default(),
+                routers: Mutex::default(),
+                taps: Taps::default(),
+            });
             config.interfaces.push(Some(Arc::new(Iface {
                 id,
                 kind: builder.kind,
@@ -744,21 +859,31 @@ impl Stack {
             })));
             Ok(id)
         })?;
-        let interface = Interface { stack: self.clone(), id };
+        let interface = Interface {
+            stack: self.clone(),
+            id,
+        };
         if let Kind::Ethernet(address) = builder.kind {
             // An address on the link itself, which neighbor discovery speaks from (RFC 4291,
             // section 2.5.6), with an identifier that does not give the hardware address
             // away (RFC 7217).
             let on_link = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0);
-            let addr = link::address::with_id(on_link, link::address::stable_id(&keys.interface, on_link, address, 0));
-            interface.add_address(Prefix::new(IpAddr::V6(addr), 64).expect("sixty-four bits fit"))?;
+            let addr = link::address::with_id(
+                on_link,
+                link::address::stable_id(&keys.interface, on_link, address, 0),
+            );
+            interface
+                .add_address(Prefix::new(IpAddr::V6(addr), 64).expect("sixty-four bits fit"))?;
         }
         Ok(interface)
     }
 
     /// Adds a route for a prefix, in place of the one that was added for it before.
     pub fn add_route(&self, prefix: Prefix, route: Route) -> Result<()> {
-        if route.gateway.is_some_and(|gateway| gateway.is_ipv4() != prefix.is_ipv4()) {
+        if route
+            .gateway
+            .is_some_and(|gateway| gateway.is_ipv4() != prefix.is_ipv4())
+        {
             return Err(Error::InvalidInput);
         }
         self.inner.update(|config| {
@@ -767,7 +892,13 @@ impl Stack {
             }
             let prefix = prefix.network();
             config.explicit.retain(|(existing, _)| *existing != prefix);
-            config.explicit.push((prefix, Hop { interface: route.interface, gateway: route.gateway }));
+            config.explicit.push((
+                prefix,
+                Hop {
+                    interface: route.interface,
+                    gateway: route.gateway,
+                },
+            ));
             Ok(())
         })
     }
@@ -778,7 +909,11 @@ impl Stack {
             let prefix = prefix.network();
             let before = config.explicit.len();
             config.explicit.retain(|(existing, _)| *existing != prefix);
-            if config.explicit.len() == before { Err(Error::InvalidInput) } else { Ok(()) }
+            if config.explicit.len() == before {
+                Err(Error::InvalidInput)
+            } else {
+                Ok(())
+            }
         })
     }
 
@@ -795,7 +930,10 @@ impl Stack {
 
     /// The loopback interface, which every stack has: `127.0.0.1/8` and `::1`.
     pub fn loopback(&self) -> Interface {
-        Interface { stack: self.clone(), id: LOOPBACK }
+        Interface {
+            stack: self.clone(),
+            id: LOOPBACK,
+        }
     }
 
     /// The latest moment a caller has named.
@@ -829,7 +967,13 @@ impl Stack {
     /// The earliest moment at which the stack has something to do on its own, if there is one.
     /// The caller calls [`Stack::advance`] then.
     pub fn next_timer(&self) -> Option<Instant> {
-        self.inner.shards.iter().filter_map(ShardCell::next_timer).chain(self.inner.reassembly_deadline()).chain(self.inner.link_timers.next()).min()
+        self.inner
+            .shards
+            .iter()
+            .filter_map(ShardCell::next_timer)
+            .chain(self.inner.reassembly_deadline())
+            .chain(self.inner.link_timers.next())
+            .min()
     }
 
     /// Listens for connections to `local`.
@@ -841,7 +985,12 @@ impl Stack {
     /// peer gives and a port the stack chooses where `local` leaves them open. The connection
     /// is being opened from this call on; the future that comes back is ready when the
     /// handshake is done.
-    pub fn tcp_connect(&self, local: Option<SocketAddr>, peer: SocketAddr, options: TcpOptions) -> Connect {
+    pub fn tcp_connect(
+        &self,
+        local: Option<SocketAddr>,
+        peer: SocketAddr,
+        options: TcpOptions,
+    ) -> Connect {
         crate::socket::tcp::connect(self, local, peer, options)
     }
 
@@ -858,7 +1007,11 @@ impl Stack {
         let mut connections = Vec::with_capacity(self.connection_count());
         for shard in &self.inner.shards {
             let shard = shard.lock();
-            connections.extend(shard.each().map(|conn| Connection { local: conn.tuple.local, remote: conn.tuple.remote, info: conn.info() }));
+            connections.extend(shard.each().map(|conn| Connection {
+                local: conn.tuple.local,
+                remote: conn.tuple.remote,
+                info: conn.info(),
+            }));
         }
         connections
     }
@@ -919,14 +1072,29 @@ impl Stack {
     pub fn route(&self, dst: IpAddr) -> Result<(Interface, IpAddr, IpAddr)> {
         let config = self.inner.config();
         let path = ip::route(&config, dst, None, None)?;
-        Ok((Interface { stack: self.clone(), id: path.interface.id }, path.next_hop, path.src))
+        Ok((
+            Interface {
+                stack: self.clone(),
+                id: path.interface.id,
+            },
+            path.next_hop,
+            path.src,
+        ))
     }
 }
 
 /// Replaces the interface `id` by what `change` makes of it.
-fn change_interface(inner: &Inner, id: u32, change: impl FnOnce(&mut Iface) -> Result<()>) -> Result<()> {
+fn change_interface(
+    inner: &Inner,
+    id: u32,
+    change: impl FnOnce(&mut Iface) -> Result<()>,
+) -> Result<()> {
     inner.update(|config| {
-        let slot = config.interfaces.get_mut(id as usize).and_then(Option::as_mut).ok_or(Error::Closed)?;
+        let slot = config
+            .interfaces
+            .get_mut(id as usize)
+            .and_then(Option::as_mut)
+            .ok_or(Error::Closed)?;
         let mut iface = (**slot).clone();
         change(&mut iface)?;
         *slot = Arc::new(iface);
@@ -938,17 +1106,34 @@ fn change_interface(inner: &Inner, id: u32, change: impl FnOnce(&mut Iface) -> R
 /// the connections the stack opens and to change after a while.
 pub(crate) fn add_address(inner: &Inner, id: u32, address: Prefix, temporary: bool) -> Result<()> {
     let addr = address.addr();
-    if addr.is_unspecified() || addr.is_multicast() || address.broadcast().is_some_and(|broadcast| IpAddr::V4(broadcast) == addr) {
+    if addr.is_unspecified()
+        || addr.is_multicast()
+        || address
+            .broadcast()
+            .is_some_and(|broadcast| IpAddr::V4(broadcast) == addr)
+    {
         return Err(Error::AddressNotAvailable);
     }
     let config = inner.config();
-    if config.local.contains_key(&addr) || config.interfaces.iter().flatten().any(|iface| iface.pending.iter().any(|pending| pending.prefix.addr() == addr)) {
+    if config.local.contains_key(&addr)
+        || config.interfaces.iter().flatten().any(|iface| {
+            iface
+                .pending
+                .iter()
+                .any(|pending| pending.prefix.addr() == addr)
+        })
+    {
         return Err(Error::AddressInUse);
     }
-    let probe = config.interface(id).is_some_and(|iface| iface.link_address().is_some() && iface.detect_conflicts);
+    let probe = config
+        .interface(id)
+        .is_some_and(|iface| iface.link_address().is_some() && iface.detect_conflicts);
     change_interface(inner, id, |iface| {
         if probe {
-            iface.pending.push(Pending { prefix: address, status: AddressStatus::Tentative });
+            iface.pending.push(Pending {
+                prefix: address,
+                status: AddressStatus::Tentative,
+            });
         } else {
             iface.addresses.push(address);
         }
@@ -977,10 +1162,16 @@ pub(crate) fn remove_address(inner: &Inner, id: u32, addr: IpAddr) -> Result<()>
     change_interface(inner, id, |iface| {
         let before = iface.addresses.len() + iface.pending.len();
         iface.addresses.retain(|prefix| prefix.addr() != addr);
-        iface.pending.retain(|pending| pending.prefix.addr() != addr);
+        iface
+            .pending
+            .retain(|pending| pending.prefix.addr() != addr);
         iface.temporary.retain(|known| *known != addr);
         iface.deprecated.retain(|known| *known != addr);
-        if iface.addresses.len() + iface.pending.len() == before { Err(Error::AddressNotAvailable) } else { Ok(()) }
+        if iface.addresses.len() + iface.pending.len() == before {
+            Err(Error::AddressNotAvailable)
+        } else {
+            Ok(())
+        }
     })?;
     let iface = inner.config().interface(id).cloned().ok_or(Error::Closed)?;
     if let Some(link) = iface.state.link.as_ref() {
@@ -1034,7 +1225,10 @@ impl Interface {
     /// interface finds the hardware addresses of the hosts on its link by ARP and neighbor
     /// discovery, and has an IPv6 address on the link from the start.
     pub fn ethernet(address: ethernet::Address) -> InterfaceBuilder {
-        InterfaceBuilder { kind: Kind::Ethernet(address), ..Interface::ip() }
+        InterfaceBuilder {
+            kind: Kind::Ethernet(address),
+            ..Interface::ip()
+        }
     }
 
     /// The number of the interface in its stack.
@@ -1059,7 +1253,11 @@ impl Interface {
         }
         let inner = &self.stack.inner;
         let removed = inner.update(|config| {
-            let iface = config.interfaces.get_mut(self.id as usize).and_then(Option::take).ok_or(Error::Closed)?;
+            let iface = config
+                .interfaces
+                .get_mut(self.id as usize)
+                .and_then(Option::take)
+                .ok_or(Error::Closed)?;
             config.explicit.retain(|(_, hop)| hop.interface != self.id);
             config.learned.retain(|(owner, ..)| *owner != self.id);
             Ok(iface)
@@ -1073,7 +1271,12 @@ impl Interface {
     }
 
     fn iface(&self) -> Result<Arc<Iface>> {
-        self.stack.inner.config().interface(self.id).cloned().ok_or(Error::Closed)
+        self.stack
+            .inner
+            .config()
+            .interface(self.id)
+            .cloned()
+            .ok_or(Error::Closed)
     }
 
     fn change(&self, change: impl FnOnce(&mut Iface) -> Result<()>) -> Result<()> {
@@ -1103,7 +1306,11 @@ impl Interface {
     pub fn advertise(&self, advertised: Option<RouterAdvertisements>) -> Result<()> {
         let inner = &self.stack.inner;
         let before = self.iface()?;
-        if before.link_address().is_none() || advertised.as_ref().is_some_and(|advertised| advertised.prefixes.iter().any(Prefix::is_ipv4)) {
+        if before.link_address().is_none()
+            || advertised
+                .as_ref()
+                .is_some_and(|advertised| advertised.prefixes.iter().any(Prefix::is_ipv4))
+        {
             return Err(Error::InvalidInput);
         }
         let advertised = advertised.map(Arc::new);
@@ -1126,7 +1333,9 @@ impl Interface {
 
     /// The DNS servers that the routers on the link have advertised to the interface.
     pub fn dns_servers(&self) -> Vec<Ipv6Addr> {
-        self.iface().map(|iface| iface.dns.clone()).unwrap_or_default()
+        self.iface()
+            .map(|iface| iface.dns.clone())
+            .unwrap_or_default()
     }
 
     /// Has the interface listen to a multicast group: what is sent to the group arrives at
@@ -1156,7 +1365,11 @@ impl Interface {
         self.change(|iface| {
             let before = iface.groups.len();
             iface.groups.retain(|joined| *joined != group);
-            if iface.groups.len() == before { Err(Error::AddressNotAvailable) } else { Ok(()) }
+            if iface.groups.len() == before {
+                Err(Error::AddressNotAvailable)
+            } else {
+                Ok(())
+            }
         })?;
         let inner = &self.stack.inner;
         let mut context = Context::new(inner, inner.time());
@@ -1167,12 +1380,16 @@ impl Interface {
 
     /// The multicast groups the application has the interface listen to.
     pub fn groups(&self) -> Vec<IpAddr> {
-        self.iface().map(|iface| iface.groups.clone()).unwrap_or_default()
+        self.iface()
+            .map(|iface| iface.groups.clone())
+            .unwrap_or_default()
     }
 
     /// The addresses of the interface that are in use.
     pub fn addresses(&self) -> Vec<Prefix> {
-        self.iface().map(|iface| iface.addresses.clone()).unwrap_or_default()
+        self.iface()
+            .map(|iface| iface.addresses.clone())
+            .unwrap_or_default()
     }
 
     /// How far an address that the interface was given is in use; `None` for an address
@@ -1182,7 +1399,11 @@ impl Interface {
         if iface.addresses.iter().any(|prefix| prefix.addr() == addr) {
             return Some(AddressStatus::Assigned);
         }
-        iface.pending.iter().find(|pending| pending.prefix.addr() == addr).map(|pending| pending.status)
+        iface
+            .pending
+            .iter()
+            .find(|pending| pending.prefix.addr() == addr)
+            .map(|pending| pending.status)
     }
 
     /// The hardware address of an Ethernet interface.
@@ -1218,13 +1439,19 @@ impl Interface {
     /// When the interface was removed, or has no port of this index.
     pub fn port(&self, index: usize) -> Port {
         let iface = self.iface().expect("the interface is part of its stack");
-        assert!(index < iface.state.ports.len(), "an interface of {} ports has no port {index}", iface.state.ports.len());
+        assert!(
+            index < iface.state.ports.len(),
+            "an interface of {} ports has no port {index}",
+            iface.state.ports.len()
+        );
         Port::new(self.stack.clone(), iface.state.clone(), self.id, index)
     }
 
     /// What the interface has received and sent so far.
     pub fn traffic(&self) -> Traffic {
-        self.iface().map(|iface| iface.state.counters.get()).unwrap_or_default()
+        self.iface()
+            .map(|iface| iface.state.counters.get())
+            .unwrap_or_default()
     }
 }
 
@@ -1238,7 +1465,10 @@ pub struct Route {
 impl Route {
     /// Out through `interface`, to destinations that are on its link.
     pub fn through(interface: &Interface) -> Route {
-        Route { interface: interface.id, gateway: None }
+        Route {
+            interface: interface.id,
+            gateway: None,
+        }
     }
 
     /// The same route with a router on the link that the packets are handed to.

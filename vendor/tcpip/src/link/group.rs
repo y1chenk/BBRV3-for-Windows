@@ -63,7 +63,9 @@ pub(crate) struct Groups {
 fn reported(group: IpAddr) -> bool {
     match group {
         IpAddr::V4(group) => group.is_multicast() && group != igmp::ALL_HOSTS,
-        IpAddr::V6(group) => group.is_multicast() && group != mld::ALL_NODES && group.octets()[1] & 0x0f >= 2,
+        IpAddr::V6(group) => {
+            group.is_multicast() && group != mld::ALL_NODES && group.octets()[1] & 0x0f >= 2
+        }
     }
 }
 
@@ -93,7 +95,12 @@ enum Report {
 }
 
 /// Sends an IGMP message to `dst`.
-fn send_igmp(context: &mut Context<'_>, iface: &Arc<Iface>, dst: Ipv4Addr, message: &igmp::Message) {
+fn send_igmp(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    dst: Ipv4Addr,
+    message: &igmp::Message,
+) {
     let mut body = Vec::new();
     message.emit(&mut body);
     let mut egress = Egress::new(IpAddr::V4(dst), protocol::IGMP);
@@ -104,8 +111,13 @@ fn send_igmp(context: &mut Context<'_>, iface: &Arc<Iface>, dst: Ipv4Addr, messa
     egress.router_alert = true;
     egress.header = SmallVec::from_vec(body);
     egress.checksum = Checksum::Valid;
-    let src = ip::select_source(&context.config, iface, IpAddr::V4(dst)).filter(|src| src.is_ipv4() && iface.addresses.iter().any(|prefix| prefix.addr() == *src));
-    let path = ip::Path::on(iface.clone(), IpAddr::V4(dst), src.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+    let src = ip::select_source(&context.config, iface, IpAddr::V4(dst))
+        .filter(|src| src.is_ipv4() && iface.addresses.iter().any(|prefix| prefix.addr() == *src));
+    let path = ip::Path::on(
+        iface.clone(),
+        IpAddr::V4(dst),
+        src.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+    );
     if ip::send(context, &path, egress).is_err() {
         context.dropped(DropReason::NoRoute);
     }
@@ -115,14 +127,24 @@ fn send_igmp(context: &mut Context<'_>, iface: &Arc<Iface>, dst: Ipv4Addr, messa
 fn send_mld(context: &mut Context<'_>, iface: &Arc<Iface>, dst: Ipv6Addr, message: &mld::Message) {
     // From the address on the link, or from no address while the interface has none yet
     // (RFC 3810, section 5.2.13).
-    let src = iface.addresses.iter().find_map(|prefix| match prefix.addr() {
-        IpAddr::V6(addr) if is_link_local_v6(addr) => Some(addr),
-        _ => None,
-    });
+    let src = iface
+        .addresses
+        .iter()
+        .find_map(|prefix| match prefix.addr() {
+            IpAddr::V6(addr) if is_link_local_v6(addr) => Some(addr),
+            _ => None,
+        });
     let src = src.unwrap_or(Ipv6Addr::UNSPECIFIED);
     let mut body = Vec::new();
     message.emit(&mut body);
-    let checksum = ip::pseudo(IpAddr::V6(src), IpAddr::V6(dst), protocol::ICMPV6, body.len()).bytes(&body).checksum();
+    let checksum = ip::pseudo(
+        IpAddr::V6(src),
+        IpAddr::V6(dst),
+        protocol::ICMPV6,
+        body.len(),
+    )
+    .bytes(&body)
+    .checksum();
     body[2..4].copy_from_slice(&checksum.to_be_bytes());
     // Behind a hop-by-hop header that has routers look into the packet (RFC 2711).
     let mut egress = Egress::new(IpAddr::V6(dst), protocol::HOP_BY_HOP);
@@ -141,49 +163,134 @@ fn send(context: &mut Context<'_>, iface: &Arc<Iface>, older: Option<bool>, repo
     match (report, older) {
         // The current versions: every report goes to the routers that speak them.
         (Report::Listens(IpAddr::V4(group)), None) => {
-            let records = vec![igmp::Record { kind: igmp::CHANGE_TO_EXCLUDE, group, sources: Vec::new() }];
-            send_igmp(context, iface, igmp::ALL_V3_ROUTERS, &igmp::Message::Report3 { records });
+            let records = vec![igmp::Record {
+                kind: igmp::CHANGE_TO_EXCLUDE,
+                group,
+                sources: Vec::new(),
+            }];
+            send_igmp(
+                context,
+                iface,
+                igmp::ALL_V3_ROUTERS,
+                &igmp::Message::Report3 { records },
+            );
         }
         (Report::Left(IpAddr::V4(group)), None) => {
-            let records = vec![igmp::Record { kind: igmp::CHANGE_TO_INCLUDE, group, sources: Vec::new() }];
-            send_igmp(context, iface, igmp::ALL_V3_ROUTERS, &igmp::Message::Report3 { records });
+            let records = vec![igmp::Record {
+                kind: igmp::CHANGE_TO_INCLUDE,
+                group,
+                sources: Vec::new(),
+            }];
+            send_igmp(
+                context,
+                iface,
+                igmp::ALL_V3_ROUTERS,
+                &igmp::Message::Report3 { records },
+            );
         }
         (Report::Listens(IpAddr::V6(group)), None) => {
-            let records = vec![mld::Record { kind: mld::CHANGE_TO_EXCLUDE, group, sources: Vec::new() }];
-            send_mld(context, iface, mld::ALL_V2_ROUTERS, &mld::Message::Report2 { records });
+            let records = vec![mld::Record {
+                kind: mld::CHANGE_TO_EXCLUDE,
+                group,
+                sources: Vec::new(),
+            }];
+            send_mld(
+                context,
+                iface,
+                mld::ALL_V2_ROUTERS,
+                &mld::Message::Report2 { records },
+            );
         }
         (Report::Left(IpAddr::V6(group)), None) => {
-            let records = vec![mld::Record { kind: mld::CHANGE_TO_INCLUDE, group, sources: Vec::new() }];
-            send_mld(context, iface, mld::ALL_V2_ROUTERS, &mld::Message::Report2 { records });
+            let records = vec![mld::Record {
+                kind: mld::CHANGE_TO_INCLUDE,
+                group,
+                sources: Vec::new(),
+            }];
+            send_mld(
+                context,
+                iface,
+                mld::ALL_V2_ROUTERS,
+                &mld::Message::Report2 { records },
+            );
         }
         (Report::All(groups), None) => {
-            let v4: Vec<igmp::Record> = groups.iter().filter_map(|group| match group {
-                IpAddr::V4(group) => Some(igmp::Record { kind: igmp::MODE_IS_EXCLUDE, group: *group, sources: Vec::new() }),
-                IpAddr::V6(_) => None,
-            }).collect();
-            let v6: Vec<mld::Record> = groups.iter().filter_map(|group| match group {
-                IpAddr::V6(group) => Some(mld::Record { kind: mld::MODE_IS_EXCLUDE, group: *group, sources: Vec::new() }),
-                IpAddr::V4(_) => None,
-            }).collect();
+            let v4: Vec<igmp::Record> = groups
+                .iter()
+                .filter_map(|group| match group {
+                    IpAddr::V4(group) => Some(igmp::Record {
+                        kind: igmp::MODE_IS_EXCLUDE,
+                        group: *group,
+                        sources: Vec::new(),
+                    }),
+                    IpAddr::V6(_) => None,
+                })
+                .collect();
+            let v6: Vec<mld::Record> = groups
+                .iter()
+                .filter_map(|group| match group {
+                    IpAddr::V6(group) => Some(mld::Record {
+                        kind: mld::MODE_IS_EXCLUDE,
+                        group: *group,
+                        sources: Vec::new(),
+                    }),
+                    IpAddr::V4(_) => None,
+                })
+                .collect();
             // As many records as a packet of the smallest size every link carries holds.
             for records in v4.chunks(64) {
-                send_igmp(context, iface, igmp::ALL_V3_ROUTERS, &igmp::Message::Report3 { records: records.to_vec() });
+                send_igmp(
+                    context,
+                    iface,
+                    igmp::ALL_V3_ROUTERS,
+                    &igmp::Message::Report3 {
+                        records: records.to_vec(),
+                    },
+                );
             }
             for records in v6.chunks(32) {
-                send_mld(context, iface, mld::ALL_V2_ROUTERS, &mld::Message::Report2 { records: records.to_vec() });
+                send_mld(
+                    context,
+                    iface,
+                    mld::ALL_V2_ROUTERS,
+                    &mld::Message::Report2 {
+                        records: records.to_vec(),
+                    },
+                );
             }
         }
         // The older versions: a report goes to the group itself, where the other listeners
         // hear it; that the interface has left goes to the routers.
         (Report::Listens(IpAddr::V4(group)), Some(first)) => {
-            let version = if first { igmp::Version::V1 } else { igmp::Version::V2 };
-            send_igmp(context, iface, group, &igmp::Message::Report { version, group });
+            let version = if first {
+                igmp::Version::V1
+            } else {
+                igmp::Version::V2
+            };
+            send_igmp(
+                context,
+                iface,
+                group,
+                &igmp::Message::Report { version, group },
+            );
         }
         // The first version has no word for it.
         (Report::Left(IpAddr::V4(_)), Some(true)) => {}
-        (Report::Left(IpAddr::V4(group)), Some(false)) => send_igmp(context, iface, igmp::ALL_ROUTERS, &igmp::Message::Leave { group }),
-        (Report::Listens(IpAddr::V6(group)), Some(_)) => send_mld(context, iface, group, &mld::Message::Report { group }),
-        (Report::Left(IpAddr::V6(group)), Some(_)) => send_mld(context, iface, mld::ALL_ROUTERS, &mld::Message::Done { group }),
+        (Report::Left(IpAddr::V4(group)), Some(false)) => send_igmp(
+            context,
+            iface,
+            igmp::ALL_ROUTERS,
+            &igmp::Message::Leave { group },
+        ),
+        (Report::Listens(IpAddr::V6(group)), Some(_)) => {
+            send_mld(context, iface, group, &mld::Message::Report { group })
+        }
+        (Report::Left(IpAddr::V6(group)), Some(_)) => send_mld(
+            context,
+            iface,
+            mld::ALL_ROUTERS,
+            &mld::Message::Done { group },
+        ),
         (Report::All(groups), Some(_)) => {
             for group in groups {
                 send(context, iface, older, Report::Listens(group));
@@ -201,9 +308,18 @@ fn some_time(inner: &Inner, now: Instant, within: Duration) -> Instant {
 /// routers.
 pub(crate) fn join(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAddr) {
     let now = context.now;
-    let mut groups = iface.state.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut groups = iface
+        .state
+        .groups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let older = groups.older(group.is_ipv6(), now);
-    let member = groups.members.entry(group).or_insert(Member { users: 0, changes: 0, asked: false, due: None });
+    let member = groups.members.entry(group).or_insert(Member {
+        users: 0,
+        changes: 0,
+        asked: false,
+        due: None,
+    });
     member.users += 1;
     if member.users > 1 || !reported(group) {
         return;
@@ -211,10 +327,25 @@ pub(crate) fn join(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAddr)
     // The first report at once, the others a little later.
     member.changes = ROBUSTNESS - 1;
     member.asked = false;
-    let next = some_time(context.inner, now, if older.is_some() { CHANGE_INTERVAL_OLD } else { CHANGE_INTERVAL });
+    let next = some_time(
+        context.inner,
+        now,
+        if older.is_some() {
+            CHANGE_INTERVAL_OLD
+        } else {
+            CHANGE_INTERVAL
+        },
+    );
     member.due = Some(next);
     drop(groups);
-    schedule(context.inner, next, Event::Group { iface: iface.id, group });
+    schedule(
+        context.inner,
+        next,
+        Event::Group {
+            iface: iface.id,
+            group,
+        },
+    );
     send(context, iface, older, Report::Listens(group));
 }
 
@@ -222,9 +353,15 @@ pub(crate) fn join(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAddr)
 /// routers.
 pub(crate) fn leave(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAddr) {
     let now = context.now;
-    let mut groups = iface.state.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut groups = iface
+        .state
+        .groups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let older = groups.older(group.is_ipv6(), now);
-    let Some(member) = groups.members.get_mut(&group) else { return };
+    let Some(member) = groups.members.get_mut(&group) else {
+        return;
+    };
     member.users = member.users.saturating_sub(1);
     if member.users > 0 {
         return;
@@ -243,16 +380,29 @@ pub(crate) fn leave(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAddr
     let next = some_time(context.inner, now, CHANGE_INTERVAL);
     member.due = Some(next);
     drop(groups);
-    schedule(context.inner, next, Event::Group { iface: iface.id, group });
+    schedule(
+        context.inner,
+        next,
+        Event::Group {
+            iface: iface.id,
+            group,
+        },
+    );
     send(context, iface, None, Report::Left(group));
 }
 
 /// Sends the report about `group` that is due.
 pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAddr) {
     let now = context.now;
-    let mut groups = iface.state.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut groups = iface
+        .state
+        .groups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let older = groups.older(group.is_ipv6(), now);
-    let Some(member) = groups.members.get_mut(&group) else { return };
+    let Some(member) = groups.members.get_mut(&group) else {
+        return;
+    };
     if member.due.is_none_or(|due| due > now) {
         return;
     }
@@ -262,9 +412,24 @@ pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAdd
     if change {
         member.changes -= 1;
         if member.changes > 0 {
-            let next = some_time(context.inner, now, if older.is_some() { CHANGE_INTERVAL_OLD } else { CHANGE_INTERVAL });
+            let next = some_time(
+                context.inner,
+                now,
+                if older.is_some() {
+                    CHANGE_INTERVAL_OLD
+                } else {
+                    CHANGE_INTERVAL
+                },
+            );
             member.due = Some(next);
-            schedule(context.inner, next, Event::Group { iface: iface.id, group });
+            schedule(
+                context.inner,
+                next,
+                Event::Group {
+                    iface: iface.id,
+                    group,
+                },
+            );
         }
     } else if !member.asked {
         return;
@@ -288,13 +453,22 @@ pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, group: IpAdd
 /// Sends the answer to a query about all groups that is due.
 pub(crate) fn expire_all(context: &mut Context<'_>, iface: &Arc<Iface>, v6: bool) {
     let now = context.now;
-    let mut groups = iface.state.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut groups = iface
+        .state
+        .groups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if groups.general[usize::from(v6)].is_none_or(|due| due > now) {
         return;
     }
     groups.general[usize::from(v6)] = None;
     let older = groups.older(v6, now);
-    let mut all: Vec<IpAddr> = groups.members.iter().filter(|(group, member)| group.is_ipv6() == v6 && member.users > 0 && reported(**group)).map(|(group, _)| *group).collect();
+    let mut all: Vec<IpAddr> = groups
+        .members
+        .iter()
+        .filter(|(group, member)| group.is_ipv6() == v6 && member.users > 0 && reported(**group))
+        .map(|(group, _)| *group)
+        .collect();
     all.sort_unstable();
     drop(groups);
     if !all.is_empty() {
@@ -304,10 +478,21 @@ pub(crate) fn expire_all(context: &mut Context<'_>, iface: &Arc<Iface>, v6: bool
 
 /// What a query asks: about one group or all of one family, to be answered within
 /// `max_response`, in the older version or the current one.
-fn asked(context: &mut Context<'_>, iface: &Arc<Iface>, v6: bool, group: Option<IpAddr>, max_response: Duration, old: Option<bool>) {
+fn asked(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    v6: bool,
+    group: Option<IpAddr>,
+    max_response: Duration,
+    old: Option<bool>,
+) {
     let now = context.now;
     let inner = context.inner;
-    let mut groups = iface.state.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut groups = iface
+        .state
+        .groups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(first) = old {
         groups.older[usize::from(v6)] = Some((now + OLDER_QUERIER, first));
     }
@@ -317,20 +502,35 @@ fn asked(context: &mut Context<'_>, iface: &Arc<Iface>, v6: bool, group: Option<
         // One report for all groups, unless one is due sooner.
         if groups.general[usize::from(v6)].is_none_or(|pending| due < pending) {
             groups.general[usize::from(v6)] = Some(due);
-            schedule(inner, due, Event::Groups { iface: iface.id, v6 });
+            schedule(
+                inner,
+                due,
+                Event::Groups {
+                    iface: iface.id,
+                    v6,
+                },
+            );
         }
         return;
     }
     // A report for each group that is asked about, unless one is due sooner.
     for (member_group, member) in groups.members.iter_mut() {
-        let matches = member_group.is_ipv6() == v6 && group.is_none_or(|group| group == *member_group);
+        let matches =
+            member_group.is_ipv6() == v6 && group.is_none_or(|group| group == *member_group);
         if !matches || member.users == 0 || !reported(*member_group) {
             continue;
         }
         member.asked = true;
         if member.due.is_none_or(|pending| due < pending) {
             member.due = Some(due);
-            schedule(inner, due, Event::Group { iface: iface.id, group: *member_group });
+            schedule(
+                inner,
+                due,
+                Event::Group {
+                    iface: iface.id,
+                    group: *member_group,
+                },
+            );
         }
     }
 }
@@ -338,7 +538,11 @@ fn asked(context: &mut Context<'_>, iface: &Arc<Iface>, v6: bool, group: Option<
 /// Another host has reported a group in an older version: the routers know of it, and the
 /// answer of this interface is not needed (RFC 2236, section 3).
 fn heard(iface: &Iface, group: IpAddr) {
-    let mut groups = iface.state.groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut groups = iface
+        .state
+        .groups
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(member) = groups.members.get_mut(&group)
         && member.asked
     {
@@ -362,7 +566,11 @@ pub(crate) fn igmp_input(context: &mut Context<'_>, packet: &Packet<'_>) {
         Err(_) => return context.dropped(DropReason::TransportHeader),
     };
     match message {
-        igmp::Message::Query { version, max_response, group } => {
+        igmp::Message::Query {
+            version,
+            max_response,
+            group,
+        } => {
             let old = match version {
                 igmp::Version::V1 => Some(true),
                 igmp::Version::V2 => Some(false),
@@ -392,9 +600,20 @@ pub(crate) fn mld_input(context: &mut Context<'_>, packet: &Packet<'_>) {
         return context.dropped(DropReason::IcmpIgnored);
     }
     match message {
-        mld::Message::Query { version2, max_response, group } => {
+        mld::Message::Query {
+            version2,
+            max_response,
+            group,
+        } => {
             let group = (!group.is_unspecified()).then_some(IpAddr::V6(group));
-            asked(context, packet.iface, true, group, max_response, (!version2).then_some(false));
+            asked(
+                context,
+                packet.iface,
+                true,
+                group,
+                max_response,
+                (!version2).then_some(false),
+            );
         }
         mld::Message::Report { group } => heard(packet.iface, IpAddr::V6(group)),
         mld::Message::Done { .. } | mld::Message::Report2 { .. } => {}

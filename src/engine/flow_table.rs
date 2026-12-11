@@ -22,7 +22,7 @@ pub struct Flow<F, A> {
     pub port_reservation: socket2::Socket,
 }
 /// The pacing thread owns transport state. The HTTP thread accesses its
-/// DashMap of atomic observations. A slot has two independent tuple indices.
+/// `DashMap` of atomic observations. A slot has two independent tuple indices.
 pub struct FlowTable<F, A> {
     slots: Slab<Flow<F, A>>,
     local: HashMap<FlowKey, usize>,
@@ -32,6 +32,7 @@ pub struct FlowTable<F, A> {
     limit: usize,
 }
 impl<F, A> FlowTable<F, A> {
+    #[must_use]
     pub fn new(limit: usize) -> Self {
         Self {
             slots: Slab::with_capacity(limit),
@@ -42,65 +43,84 @@ impl<F, A> FlowTable<F, A> {
             limit,
         }
     }
+    #[must_use]
     pub fn room(&self) -> bool {
         self.slots.len() < self.limit
     }
+    #[must_use]
     pub fn len(&self) -> usize {
         self.slots.len()
     }
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
-    pub fn insert(&mut self, flow: Flow<F, A>) -> usize {
+    ///
+    /// # Errors
+    /// The flow table is full or a TCP tuple is already reserved.
+    pub fn insert(&mut self, flow: Flow<F, A>) -> std::io::Result<usize> {
         let key = flow.key;
         let wire = (flow.wire_local, key.1);
+        if !self.room() || self.local.contains_key(&key) || self.wire.contains_key(&wire) {
+            return Err(std::io::Error::other("flow capacity or tuple collision"));
+        }
         let id = self.slots.insert(flow);
         self.local.insert(key, id);
         self.wire.insert(wire, id);
         *self.peers.entry(key.1.ip()).or_default() += 1;
-        id
+        Ok(id)
     }
+    #[must_use]
     pub fn local(&self, key: &FlowKey) -> Option<usize> {
         self.local.get(key).copied()
     }
+    #[must_use]
     pub fn wire(&self, key: &FlowKey) -> Option<usize> {
         self.wire.get(key).copied()
     }
-    pub fn get(&self, id: usize) -> &Flow<F, A> {
-        &self.slots[id]
+    #[must_use]
+    pub fn get(&self, id: usize) -> Option<&Flow<F, A>> {
+        self.slots.get(id)
     }
-    pub fn get_mut(&mut self, id: usize) -> &mut Flow<F, A> {
-        &mut self.slots[id]
+    pub fn get_mut(&mut self, id: usize) -> Option<&mut Flow<F, A>> {
+        self.slots.get_mut(id)
     }
+    #[must_use]
     pub fn peer_busy(&self, peer: IpAddr) -> bool {
         self.peers.contains_key(&peer)
     }
+    #[must_use]
+    pub fn interval_busy(&self, interval: crate::control::rule_compiler::IpInterval) -> bool {
+        self.peers.keys().any(|ip| interval.contains(*ip))
+    }
+    #[must_use]
     pub fn ids(&self) -> Vec<usize> {
         self.slots.iter().map(|(id, _)| id).collect()
     }
     pub fn schedule(&mut self, id: usize, at: Instant) {
-        if self.slots[id].timer.replace(at) != Some(at) {
+        if let Some(flow) = self.slots.get_mut(id)
+            && flow.timer.replace(at) != Some(at)
+        {
             self.timers.set(id, at);
         }
     }
+    #[must_use]
     pub fn next(&self) -> Option<(Instant, usize)> {
         self.timers.first()
     }
-    pub fn remove(&mut self, id: usize) -> Flow<F, A> {
-        let flow = self.slots.remove(id);
+    pub fn remove(&mut self, id: usize) -> Option<Flow<F, A>> {
+        let flow = self.slots.try_remove(id)?;
         self.local.remove(&flow.key);
         self.wire.remove(&(flow.wire_local, flow.key.1));
         let peer = flow.key.1.ip();
-        let count = self
-            .peers
-            .get_mut(&peer)
-            .expect("live flow has a peer index");
-        *count -= 1;
-        if *count == 0 {
-            self.peers.remove(&peer);
+        if let Some(count) = self.peers.get_mut(&peer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.peers.remove(&peer);
+            }
         }
         self.timers.remove(id);
-        flow
+        Some(flow)
     }
 }
 
@@ -183,6 +203,17 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn invalid_flow_id_is_not_a_panic_or_timer() {
+        let mut table = FlowTable::<(), ()>::new(2);
+        assert!(table.get(usize::MAX).is_none());
+        assert!(table.get_mut(usize::MAX).is_none());
+        assert!(table.remove(usize::MAX).is_none());
+        table.schedule(usize::MAX, Instant::now());
+        assert!(table.next().is_none());
+        assert!(table.is_empty());
+    }
+
+    #[test]
     fn indexed_deadlines_match_sorted_reference_across_slot_reuse() {
         let base = Instant::now();
         let mut deadlines = Deadlines::new(32);
@@ -191,7 +222,7 @@ mod tests {
         for _ in 0..4000 {
             x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let id = ((x >> 16) % 32) as usize;
-            if x & 3 == 0 {
+            if x.trailing_zeros() >= 2 {
                 deadlines.remove(id);
                 reference[id] = None;
             } else {

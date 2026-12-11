@@ -69,7 +69,16 @@ impl std::ops::BitOrAssign for Flags {
 
 impl std::fmt::Debug for Flags {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names = [(Flags::SYN, "S"), (Flags::FIN, "F"), (Flags::RST, "R"), (Flags::PSH, "P"), (Flags::ACK, "."), (Flags::URG, "U"), (Flags::ECE, "E"), (Flags::CWR, "W")];
+        let names = [
+            (Flags::SYN, "S"),
+            (Flags::FIN, "F"),
+            (Flags::RST, "R"),
+            (Flags::PSH, "P"),
+            (Flags::ACK, "."),
+            (Flags::URG, "U"),
+            (Flags::ECE, "E"),
+            (Flags::CWR, "W"),
+        ];
         for (flag, name) in names {
             if self.contains(flag) {
                 f.write_str(name)?;
@@ -131,7 +140,12 @@ impl Header {
     /// Writes the header into the first [`HEADER_LEN`] bytes of `out`. The reserved bits are
     /// zero and the checksum field holds what `checksum` says.
     pub fn emit(&self, out: &mut [u8]) {
-        assert!(self.header_len.is_multiple_of(4) && (HEADER_LEN..=MAX_HEADER_LEN).contains(&self.header_len), "a header of {} bytes", self.header_len);
+        assert!(
+            self.header_len.is_multiple_of(4)
+                && (HEADER_LEN..=MAX_HEADER_LEN).contains(&self.header_len),
+            "a header of {} bytes",
+            self.header_len
+        );
         put16(out, 0, self.src_port);
         put16(out, 2, self.dst_port);
         put32(out, 4, self.seq);
@@ -153,14 +167,20 @@ pub struct Cookie {
 
 impl Cookie {
     /// The request for a cookie.
-    pub const REQUEST: Cookie = Cookie { bytes: [0; MAX_COOKIE_LEN], len: 0 };
+    pub const REQUEST: Cookie = Cookie {
+        bytes: [0; MAX_COOKIE_LEN],
+        len: 0,
+    };
 
     /// A cookie of these bytes: none, or four to sixteen of them.
     pub fn new(bytes: &[u8]) -> Option<Cookie> {
         if !(bytes.is_empty() || (4..=MAX_COOKIE_LEN).contains(&bytes.len())) {
             return None;
         }
-        let mut cookie = Cookie { bytes: [0; MAX_COOKIE_LEN], len: bytes.len() as u8 };
+        let mut cookie = Cookie {
+            bytes: [0; MAX_COOKIE_LEN],
+            len: bytes.len() as u8,
+        };
         cookie.bytes[..bytes.len()].copy_from_slice(bytes);
         Some(cookie)
     }
@@ -289,7 +309,10 @@ impl Options {
     /// no-operations.
     pub fn emit(&self, out: &mut [u8]) {
         let len = self.len();
-        assert!(len <= MAX_OPTIONS_LEN, "{len} bytes of options do not fit into a header");
+        assert!(
+            len <= MAX_OPTIONS_LEN,
+            "{len} bytes of options do not fit into a header"
+        );
         let mut at = 0;
         if let Some(mss) = self.mss {
             out[at..at + 2].copy_from_slice(&[MSS, 4]);
@@ -337,17 +360,32 @@ mod tests {
 
     /// A SYN as Linux sends it: MSS 1460, SACK permitted, timestamps, window scale 7.
     const SYN: [u8; 40] = [
-        0xc3, 0x50, 0x01, 0xbb, 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x02, 0xfa, 0xf0, 0xab, 0xcd, 0x00, 0x00, 0x02, 0x04, 0x05,
-        0xb4, 0x04, 0x02, 0x08, 0x0a, 0x00, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x03, 0x07,
+        0xc3, 0x50, 0x01, 0xbb, 0x12, 0x34, 0x56, 0x78, 0x00, 0x00, 0x00, 0x00, 0xa0, 0x02, 0xfa,
+        0xf0, 0xab, 0xcd, 0x00, 0x00, 0x02, 0x04, 0x05, 0xb4, 0x04, 0x02, 0x08, 0x0a, 0x00, 0x01,
+        0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x03, 0x07,
     ];
 
     #[test]
     fn a_captured_syn_reads_field_by_field() {
         let header = Header::parse(&SYN).unwrap();
-        assert_eq!((header.src_port, header.dst_port, header.seq, header.ack), (50_000, 443, 0x1234_5678, 0));
-        assert_eq!((header.flags, header.window, header.checksum, header.header_len), (Flags::SYN, 64_240, 0xabcd, 40));
+        assert_eq!(
+            (header.src_port, header.dst_port, header.seq, header.ack),
+            (50_000, 443, 0x1234_5678, 0)
+        );
+        assert_eq!(
+            (
+                header.flags,
+                header.window,
+                header.checksum,
+                header.header_len
+            ),
+            (Flags::SYN, 64_240, 0xabcd, 40)
+        );
         let options = Options::parse(&SYN[HEADER_LEN..header.header_len]);
-        assert_eq!((options.mss, options.window_scale, options.sack_permitted), (Some(1460), Some(7), true));
+        assert_eq!(
+            (options.mss, options.window_scale, options.sack_permitted),
+            (Some(1460), Some(7), true)
+        );
         assert_eq!(options.timestamp, Some((0x0001_0203, 0)));
         assert_eq!(options.len(), 20);
         let mut out = [0u8; 40];
@@ -359,7 +397,11 @@ mod tests {
     #[test]
     fn wrong_headers_are_refused() {
         assert_eq!(Header::parse(&SYN[..19]), Err(Error::Truncated));
-        assert_eq!(Header::parse(&SYN[..39]), Err(Error::Truncated), "shorter than its data offset");
+        assert_eq!(
+            Header::parse(&SYN[..39]),
+            Err(Error::Truncated),
+            "shorter than its data offset"
+        );
         let mut wrong = SYN;
         wrong[12] = 0x40;
         assert_eq!(Header::parse(&wrong), Err(Error::Malformed));
@@ -367,12 +409,28 @@ mod tests {
 
     #[test]
     fn options_fill_their_space_in_a_fixed_order() {
-        let mut options = Options { mss: Some(1400), window_scale: Some(9), sack_permitted: true, timestamp: Some((7, 8)), ..Options::default() };
+        let mut options = Options {
+            mss: Some(1400),
+            window_scale: Some(9),
+            sack_permitted: true,
+            timestamp: Some((7, 8)),
+            ..Options::default()
+        };
         let mut out = [0u8; 20];
         assert_eq!(options.len(), 20);
         options.emit(&mut out);
-        assert_eq!(out, [2, 4, 5, 120, 4, 2, 8, 10, 0, 0, 0, 7, 0, 0, 0, 8, 3, 3, 9, 1]);
-        options = Options { timestamp: Some((1, 2)), sack: [(10, 20), (30, 40), (50, 60), (0, 0)], sack_count: 3, ..Options::default() };
+        assert_eq!(
+            out,
+            [
+                2, 4, 5, 120, 4, 2, 8, 10, 0, 0, 0, 7, 0, 0, 0, 8, 3, 3, 9, 1
+            ]
+        );
+        options = Options {
+            timestamp: Some((1, 2)),
+            sack: [(10, 20), (30, 40), (50, 60), (0, 0)],
+            sack_count: 3,
+            ..Options::default()
+        };
         assert_eq!(options.len(), 36);
         let mut out = [0u8; 36];
         options.emit(&mut out);
@@ -385,27 +443,60 @@ mod tests {
     fn a_wrong_option_ends_the_reading() {
         assert_eq!(Options::parse(&[2, 4, 5, 180, 3, 0, 9]).mss, Some(1460));
         assert_eq!(Options::parse(&[2, 4, 5, 180, 3, 0, 9]).window_scale, None);
-        assert_eq!(Options::parse(&[3, 9, 1]), Options::default(), "longer than what is there");
-        assert_eq!(Options::parse(&[2, 3, 1, 3, 3, 4]).window_scale, Some(4), "a known kind with a length that is not its own is passed over");
-        assert_eq!(Options::parse(&[0, 2, 4, 5, 180]), Options::default(), "nothing counts behind the end");
-        assert_eq!(Options::parse(&[1, 1, 4, 2, 250, 6, 0, 0, 0, 0, 5, 10, 0, 0, 0, 1, 0, 0, 0, 9]).sack_blocks(), &[(1, 9)]);
+        assert_eq!(
+            Options::parse(&[3, 9, 1]),
+            Options::default(),
+            "longer than what is there"
+        );
+        assert_eq!(
+            Options::parse(&[2, 3, 1, 3, 3, 4]).window_scale,
+            Some(4),
+            "a known kind with a length that is not its own is passed over"
+        );
+        assert_eq!(
+            Options::parse(&[0, 2, 4, 5, 180]),
+            Options::default(),
+            "nothing counts behind the end"
+        );
+        assert_eq!(
+            Options::parse(&[
+                1, 1, 4, 2, 250, 6, 0, 0, 0, 0, 5, 10, 0, 0, 0, 1, 0, 0, 0, 9
+            ])
+            .sack_blocks(),
+            &[(1, 9)]
+        );
         assert_eq!(Options::parse(&[5, 6, 0, 0, 0, 1]).sack_count, 0);
-        let twice = Options::parse(&[5, 18, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 5, 10, 0, 0, 0, 7, 0, 0, 0, 8]);
-        assert_eq!((twice.sack_blocks(), twice.sack[1]), (&[(7, 8)][..], (0, 0)), "the last SACK option counts alone");
+        let twice = Options::parse(&[
+            5, 18, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 5, 10, 0, 0, 0, 7, 0, 0, 0, 8,
+        ]);
+        assert_eq!(
+            (twice.sack_blocks(), twice.sack[1]),
+            (&[(7, 8)][..], (0, 0)),
+            "the last SACK option counts alone"
+        );
         assert_eq!(Options::parse(&[8]), Options::default());
     }
 
     #[test]
     fn fast_open_cookies_come_in_their_lengths() {
         assert!(Options::parse(&[34, 2]).fast_open.unwrap().is_request());
-        assert_eq!(Options::parse(&[34, 6, 1, 2, 3, 4]).fast_open.unwrap().as_bytes(), &[1, 2, 3, 4]);
+        assert_eq!(
+            Options::parse(&[34, 6, 1, 2, 3, 4])
+                .fast_open
+                .unwrap()
+                .as_bytes(),
+            &[1, 2, 3, 4]
+        );
         assert_eq!(Options::parse(&[34, 5, 1, 2, 3]).fast_open, None);
         assert!(Cookie::new(&[0; 17]).is_none());
         assert_eq!(Cookie::new(&[]), Some(Cookie::REQUEST));
     }
 
     fn options() -> impl Strategy<Value = Options> {
-        let cookie = prop::option::of(prop_oneof![Just(vec![]), prop::collection::vec(any::<u8>(), 4..=16)]);
+        let cookie = prop::option::of(prop_oneof![
+            Just(vec![]),
+            prop::collection::vec(any::<u8>(), 4..=16)
+        ]);
         (
             any::<Option<u16>>(),
             any::<Option<u8>>(),
@@ -414,16 +505,26 @@ mod tests {
             prop::collection::vec(any::<(u32, u32)>(), 0..=4),
             cookie,
         )
-            .prop_map(|(mss, window_scale, sack_permitted, timestamp, blocks, cookie)| {
-                let mut options = Options { mss, window_scale, sack_permitted, timestamp, ..Options::default() };
-                options.fast_open = cookie.map(|bytes| Cookie::new(&bytes).unwrap());
-                for (index, block) in blocks.iter().enumerate() {
-                    options.sack[index] = *block;
-                }
-                options.sack_count = blocks.len() as u8;
-                options
+            .prop_map(
+                |(mss, window_scale, sack_permitted, timestamp, blocks, cookie)| {
+                    let mut options = Options {
+                        mss,
+                        window_scale,
+                        sack_permitted,
+                        timestamp,
+                        ..Options::default()
+                    };
+                    options.fast_open = cookie.map(|bytes| Cookie::new(&bytes).unwrap());
+                    for (index, block) in blocks.iter().enumerate() {
+                        options.sack[index] = *block;
+                    }
+                    options.sack_count = blocks.len() as u8;
+                    options
+                },
+            )
+            .prop_filter("the options fit into a header", |options| {
+                options.len() <= MAX_OPTIONS_LEN
             })
-            .prop_filter("the options fit into a header", |options| options.len() <= MAX_OPTIONS_LEN)
     }
 
     proptest! {

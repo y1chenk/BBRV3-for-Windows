@@ -35,7 +35,8 @@ pub(crate) const DEFAULT_MSS_V6: u32 = 1220;
 /// A peer that names a smaller MSS is treated as if it had named this one.
 pub(crate) const MIN_MSS: u32 = 48;
 /// The shortest and the longest wait before data is acknowledged on its own.
-pub(crate) const DELAYED_ACK: (Duration, Duration) = (Duration::from_millis(40), Duration::from_millis(200));
+pub(crate) const DELAYED_ACK: (Duration, Duration) =
+    (Duration::from_millis(40), Duration::from_millis(200));
 /// How many segments in a row are acknowledged at once at the start of a connection and after
 /// data arrived out of order.
 pub(crate) const QUICK_ACKS: u32 = 16;
@@ -111,7 +112,17 @@ pub(crate) struct Timers {
 impl Timers {
     /// The earliest of the moments.
     pub fn earliest(&self) -> Option<Instant> {
-        [self.retransmit, self.delayed_ack, self.persist, self.keepalive, self.close, self.pace].into_iter().flatten().min()
+        [
+            self.retransmit,
+            self.delayed_ack,
+            self.persist,
+            self.keepalive,
+            self.close,
+            self.pace,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 
@@ -319,7 +330,12 @@ pub(crate) struct Tcb {
 
 /// The header of an IP packet and of a TCP segment without options, for the family of `addr`.
 pub(crate) fn headers_len(addr: IpAddr) -> usize {
-    tcp::HEADER_LEN + if addr.is_ipv4() { ipv4::HEADER_LEN } else { ipv6::HEADER_LEN }
+    tcp::HEADER_LEN
+        + if addr.is_ipv4() {
+            ipv4::HEADER_LEN
+        } else {
+            ipv6::HEADER_LEN
+        }
 }
 
 /// The largest payload of a segment that fits a packet of `mtu` bytes.
@@ -329,7 +345,9 @@ pub(crate) fn mss_for(mtu: usize, addr: IpAddr) -> u32 {
 
 /// How far a window field has to be shifted to tell of a buffer of `buffer` bytes.
 pub(crate) fn window_scale(buffer: u32) -> u8 {
-    (0..=14u8).find(|shift| 65_535u64 << shift >= u64::from(buffer)).unwrap_or(14)
+    (0..=14u8)
+        .find(|shift| 65_535u64 << shift >= u64::from(buffer))
+        .unwrap_or(14)
 }
 
 /// The two ends of a connection as bytes to hash: the local one, then the remote one.
@@ -368,8 +386,17 @@ pub(crate) fn flow_label(keys: &Keys, tuple: &Tuple) -> u32 {
 impl Tcb {
     /// A connection between the two ends of `tuple` that starts with the sequence number
     /// `iss`, in the state `state`, with a path MTU of `mtu`.
-    pub fn new(tuple: Tuple, state: State, options: TcpOptions, iss: u32, mtu: usize, now: Instant) -> Tcb {
-        let mss = mss_for(mtu, tuple.remote.ip()).min(options.max_segment.map_or(u32::MAX, u32::from)).max(MIN_MSS);
+    pub fn new(
+        tuple: Tuple,
+        state: State,
+        options: TcpOptions,
+        iss: u32,
+        mtu: usize,
+        now: Instant,
+    ) -> Tcb {
+        let mss = mss_for(mtu, tuple.remote.ip())
+            .min(options.max_segment.map_or(u32::MAX, u32::from))
+            .max(MIN_MSS);
         let wscale = window_scale(options.receive_buffer.1);
         // The buffer starts out large enough for a window of two units of the window field,
         // with half of it taken as payload: once data has moved the window on by less than a
@@ -413,7 +440,15 @@ impl Tcb {
             sack: false,
             ts: None,
             ts_offset: 0,
-            ack: AckState { needed: false, quick: QUICK_ACKS, ato: DELAYED_ACK.0, last_data: None, sent: 0, pending: 0, duplicates: 0 },
+            ack: AckState {
+                needed: false,
+                quick: QUICK_ACKS,
+                ato: DELAYED_ACK.0,
+                last_data: None,
+                sent: 0,
+                pending: 0,
+                duplicates: 0,
+            },
             id: ConnId::NONE,
             shard: 0,
             in_table: false,
@@ -459,10 +494,15 @@ impl Tcb {
     /// Works out the largest payload of a segment from what the path, the peer and the
     /// options of the connection allow (RFC 9293, section 3.7.1).
     pub fn update_mss(&mut self) {
-        let own = mss_for(self.pmtu, self.tuple.remote.ip()).min(self.options.max_segment.map_or(u32::MAX, u32::from));
+        let own = mss_for(self.pmtu, self.tuple.remote.ip())
+            .min(self.options.max_segment.map_or(u32::MAX, u32::from));
         let mss = own.min(self.peer_mss).max(MIN_MSS);
         // Every segment of a connection with timestamps carries twelve bytes of them.
-        self.snd.mss = if self.ts.is_some() { mss.saturating_sub(12).max(MIN_MSS) } else { mss };
+        self.snd.mss = if self.ts.is_some() {
+            mss.saturating_sub(12).max(MIN_MSS)
+        } else {
+            mss
+        };
     }
 
     /// Takes what the stack remembers of the path to the peer, for a connection that is
@@ -487,7 +527,11 @@ impl Tcb {
 
     /// Follows the interface the connection leaves through to a new MTU.
     pub fn follow_interface(&mut self, mtu: usize) {
-        self.pmtu = if self.pmtu_learned { self.pmtu.min(mtu) } else { mtu };
+        self.pmtu = if self.pmtu_learned {
+            self.pmtu.min(mtu)
+        } else {
+            mtu
+        };
         self.pmtu_learned &= self.pmtu < mtu;
         if let Some(search) = &mut self.search {
             search.high = mtu;
@@ -550,7 +594,11 @@ impl Tcb {
     /// sends it again.
     pub fn retransmit_after(&self) -> Duration {
         let timeout = self.snd.rtt.backed_off(self.snd.backoff);
-        if self.state == State::SynSent { timeout.min(SYN_INTERVAL) } else { timeout }
+        if self.state == State::SynSent {
+            timeout.min(SYN_INTERVAL)
+        } else {
+            timeout
+        }
     }
 
     /// How many bytes are on their way: what was sent, less what the peer has reported or
@@ -558,21 +606,27 @@ impl Tcb {
     /// again (RFC 9937, section 6.2).
     pub fn in_flight(&self) -> u64 {
         let records = &self.snd.records;
-        (self.snd.nxt - self.snd.una + records.retransmitted).saturating_sub(records.sacked + records.lost + self.snd.loss.reno_sacked)
+        (self.snd.nxt - self.snd.una + records.retransmitted)
+            .saturating_sub(records.sacked + records.lost + self.snd.loss.reno_sacked)
     }
 
     /// How many bytes are sent and not acknowledged, and how many of them the peer has
     /// reported as received or its duplicate acknowledgments stand for.
     pub fn flight(&self) -> (u64, u64) {
         let outstanding = self.snd.nxt - self.snd.una;
-        (outstanding, (self.snd.records.sacked + self.snd.loss.reno_sacked).min(outstanding))
+        (
+            outstanding,
+            (self.snd.records.sacked + self.snd.loss.reno_sacked).min(outstanding),
+        )
     }
 
     /// Whether the connection has used its window lately. In slow start the window is
     /// taken to be in use until it is twice what was outstanding, so that it can double.
     pub fn window_limited(&self) -> bool {
         let window = self.snd.cc.window();
-        self.snd.window_limited || (window < self.snd.cc.slow_start_threshold() && u64::from(window) < 2 * self.snd.max_flight)
+        self.snd.window_limited
+            || (window < self.snd.cc.slow_start_threshold()
+                && u64::from(window) < 2 * self.snd.max_flight)
     }
 
     /// What the congestion control is told about the connection. `flight` is what was sent
@@ -597,7 +651,11 @@ impl Tcb {
 
     /// How fast the connection sends, in bytes a second, if it paces what it sends.
     pub fn pacing_rate(&self) -> Option<u64> {
-        if self.options.pacing { self.send_rate() } else { None }
+        if self.options.pacing {
+            self.send_rate()
+        } else {
+            None
+        }
     }
 
     /// The rate the connection sends at, in bytes a second, once it can tell: what the
@@ -609,8 +667,15 @@ impl Tcb {
         }
         let srtt = self.snd.rtt.smoothed()?.as_nanos().max(1);
         let window = self.snd.cc.window();
-        let percent: u128 = if window < self.snd.cc.slow_start_threshold() { 200 } else { 120 };
-        Some((u128::from(window) * percent * 10_000_000 / srtt).clamp(1, u128::from(u64::MAX)) as u64)
+        let percent: u128 = if window < self.snd.cc.slow_start_threshold() {
+            200
+        } else {
+            120
+        };
+        Some(
+            (u128::from(window) * percent * 10_000_000 / srtt).clamp(1, u128::from(u64::MAX))
+                as u64,
+        )
     }
 
     /// Whether the records of what was sent cover exactly what is outstanding, and no more
@@ -622,7 +687,10 @@ impl Tcb {
             (Some(first), Some(last)) => first.start == una && last.end == nxt,
             _ => una == nxt,
         };
-        covered && una <= nxt && records.sacked + records.lost + self.snd.loss.reno_sacked <= nxt - una && records.retransmitted <= nxt - una
+        covered
+            && una <= nxt
+            && records.sacked + records.lost + self.snd.loss.reno_sacked <= nxt - una
+            && records.retransmitted <= nxt - una
     }
 
     /// How many records of what was sent the connection keeps before it joins neighbours.
@@ -648,12 +716,16 @@ impl Tcb {
 
     /// Whether the handshake is done.
     pub fn is_synchronized(&self) -> bool {
-        !matches!(self.state, State::Pending | State::SynSent | State::SynReceived | State::Closed)
+        !matches!(
+            self.state,
+            State::Pending | State::SynSent | State::SynReceived | State::Closed
+        )
     }
 
     /// Whether the application may still write.
     pub fn can_send(&self) -> bool {
-        (matches!(self.state, State::Established | State::CloseWait) || self.opens_fast()) && self.snd.fin.is_none()
+        (matches!(self.state, State::Established | State::CloseWait) || self.opens_fast())
+            && self.snd.fin.is_none()
     }
 
     /// Whether the connection agrees to explicit congestion notification when a peer asks
@@ -700,7 +772,9 @@ impl Tcb {
             slow_start_threshold: self.snd.cc.slow_start_threshold(),
             in_flight: clamp(self.in_flight()),
             peer_window: clamp(self.snd.wnd),
-            window: clamp(self.rcv.edge.saturating_sub(self.rcv.nxt) >> self.rcv.wscale << self.rcv.wscale),
+            window: clamp(
+                self.rcv.edge.saturating_sub(self.rcv.nxt) >> self.rcv.wscale << self.rcv.wscale,
+            ),
             mss: self.snd.mss,
             path_mtu: self.pmtu as u32,
             bytes_sent: self.counted.bytes_sent,
@@ -747,14 +821,33 @@ mod tests {
     #[test]
     fn two_connections_start_at_numbers_of_their_own() {
         let keys = Keys::new([4; 32]);
-        let tuple = |port: u16| Tuple { local: "10.0.0.1:80".parse().unwrap(), remote: SocketAddr::new("10.0.0.2".parse().unwrap(), port) };
+        let tuple = |port: u16| Tuple {
+            local: "10.0.0.1:80".parse().unwrap(),
+            remote: SocketAddr::new("10.0.0.2".parse().unwrap(), port),
+        };
         let now = Instant::from_secs(5);
-        assert_ne!(initial_sequence(&keys, &tuple(1000), now), initial_sequence(&keys, &tuple(1001), now));
+        assert_ne!(
+            initial_sequence(&keys, &tuple(1000), now),
+            initial_sequence(&keys, &tuple(1001), now)
+        );
         // The clock moves the number on by one every four microseconds.
         let later = now + Duration::from_micros(400);
-        assert_eq!(initial_sequence(&keys, &tuple(1000), later).wrapping_sub(initial_sequence(&keys, &tuple(1000), now)), 100);
-        assert_ne!(timestamp_offset(&keys, &tuple(1000)), timestamp_offset(&keys, &tuple(1001)));
+        assert_eq!(
+            initial_sequence(&keys, &tuple(1000), later).wrapping_sub(initial_sequence(
+                &keys,
+                &tuple(1000),
+                now
+            )),
+            100
+        );
+        assert_ne!(
+            timestamp_offset(&keys, &tuple(1000)),
+            timestamp_offset(&keys, &tuple(1001))
+        );
         assert!(flow_label(&keys, &tuple(1000)) <= 0x000f_ffff);
-        assert_ne!(initial_sequence(&Keys::new([5; 32]), &tuple(1000), now), initial_sequence(&keys, &tuple(1000), now));
+        assert_ne!(
+            initial_sequence(&Keys::new([5; 32]), &tuple(1000), now),
+            initial_sequence(&keys, &tuple(1000), now)
+        );
     }
 }

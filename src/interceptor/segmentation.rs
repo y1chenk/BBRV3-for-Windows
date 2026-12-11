@@ -8,6 +8,7 @@ pub struct WireEncoder {
 }
 
 impl WireEncoder {
+    #[must_use]
     pub fn new(mtu: usize) -> Self {
         Self {
             plan: Plan::new(),
@@ -24,6 +25,9 @@ impl WireEncoder {
         }
     }
 
+    ///
+    /// # Errors
+    /// Packet segmentation, encoding or egress fails.
     pub fn emit(
         &mut self,
         packet: tcpip::Transmit<'_>,

@@ -15,11 +15,20 @@ use crate::stack::{Clock, Offload};
 /// xtun does before it writes.
 pub fn offload(device: &xtun::Device<impl Layer>) -> Offload {
     let offload = device.offload();
-    Offload { tcp_segments: offload.tcp, udp_segments: offload.udp, checksum: true }
+    Offload {
+        tcp_segments: offload.tcp,
+        udp_segments: offload.udp,
+        checksum: true,
+    }
 }
 
 impl<L: Layer> Read for Reader<L> {
-    fn poll_read(&mut self, cx: &mut Context<'_>, port: &Port, clock: &Clock) -> Poll<io::Result<usize>> {
+    fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        port: &Port,
+        clock: &Clock,
+    ) -> Poll<io::Result<usize>> {
         let mut batch = ready!(self.poll_recv(cx))?;
         let count = batch.len();
         // A frame that has a block of memory to itself and would not fit a much smaller one
@@ -27,8 +36,19 @@ impl<L: Layer> Read for Reader<L> {
         let frames = batch.frames().map(|frame| {
             let (checksum, gso) = (frame.checksum(), frame.gso());
             match frame.block_len() {
-                Some(memory) if !Pool::worth_copying(frame.data().len(), memory) => Received { data: Data::Owned { bytes: frame.into_owned().into(), memory }, checksum, gso },
-                _ => Received { data: Data::Borrowed(frame.into_data()), checksum, gso },
+                Some(memory) if !Pool::worth_copying(frame.data().len(), memory) => Received {
+                    data: Data::Owned {
+                        bytes: frame.into_owned().into(),
+                        memory,
+                    },
+                    checksum,
+                    gso,
+                },
+                _ => Received {
+                    data: Data::Borrowed(frame.into_data()),
+                    checksum,
+                    gso,
+                },
             }
         });
         port.input(clock.now(), frames);

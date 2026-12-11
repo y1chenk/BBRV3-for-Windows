@@ -59,7 +59,14 @@ pub struct UdpOptions {
 
 impl Default for UdpOptions {
     fn default() -> UdpOptions {
-        UdpOptions { receive_buffer: 1 << 20, send_buffer: 1 << 20, receivers: 1, tos: 0, hop_limit: None, dont_fragment: false }
+        UdpOptions {
+            receive_buffer: 1 << 20,
+            send_buffer: 1 << 20,
+            receivers: 1,
+            tos: 0,
+            hop_limit: None,
+            dont_fragment: false,
+        }
     }
 }
 
@@ -96,19 +103,50 @@ pub struct Datagram {
 impl Datagram {
     /// A datagram with `payload` for `dst`, from wherever its socket sends.
     pub fn to(dst: SocketAddr, payload: Bytes) -> Datagram {
-        let unspecified: IpAddr = if dst.is_ipv4() { std::net::Ipv4Addr::UNSPECIFIED.into() } else { std::net::Ipv6Addr::UNSPECIFIED.into() };
-        Datagram { src: SocketAddr::new(unspecified, 0), dst, payload, interface: None, tos: None, hop_limit: None, segment_size: None, link: None }
+        let unspecified: IpAddr = if dst.is_ipv4() {
+            std::net::Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            std::net::Ipv6Addr::UNSPECIFIED.into()
+        };
+        Datagram {
+            src: SocketAddr::new(unspecified, 0),
+            dst,
+            payload,
+            interface: None,
+            tos: None,
+            hop_limit: None,
+            segment_size: None,
+            link: None,
+        }
     }
 
     /// A datagram with `payload` from `src` to `dst`.
     pub fn new(src: SocketAddr, dst: SocketAddr, payload: Bytes) -> Datagram {
-        Datagram { src, dst, payload, interface: None, tos: None, hop_limit: None, segment_size: None, link: None }
+        Datagram {
+            src,
+            dst,
+            payload,
+            interface: None,
+            tos: None,
+            hop_limit: None,
+            segment_size: None,
+            link: None,
+        }
     }
 
     /// The answer to this datagram: `payload` from where this one went to where it came from,
     /// back through the interface it arrived on, to the hardware address it came from.
     pub fn reply(&self, payload: Bytes) -> Datagram {
-        Datagram { src: self.dst, dst: self.src, payload, interface: self.interface, tos: None, hop_limit: None, segment_size: None, link: self.link }
+        Datagram {
+            src: self.dst,
+            dst: self.src,
+            payload,
+            interface: self.interface,
+            tos: None,
+            hop_limit: None,
+            segment_size: None,
+            link: self.link,
+        }
     }
 
     /// The payloads of the datagrams this one stands for: its own, or the pieces of
@@ -119,7 +157,10 @@ impl Datagram {
             _ => self.payload.len().max(1),
         };
         let count = self.payload.len().div_ceil(size).max(1);
-        (0..count).map(move |index| self.payload.slice(index * size..((index + 1) * size).min(self.payload.len())))
+        (0..count).map(move |index| {
+            self.payload
+                .slice(index * size..((index + 1) * size).min(self.payload.len()))
+        })
     }
 }
 
@@ -155,7 +196,10 @@ impl Shared {
     /// Gives the socket the only peer it talks to from now on, or takes it away.
     pub fn set_peer(&self, peer: Option<SocketAddr>) {
         *self.peer.write().unwrap_or_else(PoisonError::into_inner) = peer;
-        self.error.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         self.failed.store(false, Ordering::Release);
     }
 
@@ -165,7 +209,10 @@ impl Shared {
             return None;
         }
         self.failed.store(false, Ordering::Release);
-        self.error.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Notes what a router said, and returns who waits on the socket.
@@ -209,7 +256,14 @@ pub(crate) struct Sockets {
 
 impl Sockets {
     pub fn new(key: Key) -> Sockets {
-        Sockets { bound: RwLock::new(Bound { sockets: HashMap::with_hasher(key), ports: HashMap::with_hasher(key) }), any: RwLock::new(None), key }
+        Sockets {
+            bound: RwLock::new(Bound {
+                sockets: HashMap::with_hasher(key),
+                ports: HashMap::with_hasher(key),
+            }),
+            any: RwLock::new(None),
+            key,
+        }
     }
 
     /// Binds a socket to `local`. A port of zero is one for the stack to choose: `first` is
@@ -221,7 +275,9 @@ impl Sockets {
         let make = |local: Local| {
             Arc::new(Shared {
                 local,
-                ends: (0..options.receivers).map(|_| Inbox::new(options.receive_buffer)).collect(),
+                ends: (0..options.receivers)
+                    .map(|_| Inbox::new(options.receive_buffer))
+                    .collect(),
                 peer: RwLock::new(None),
                 error: Mutex::new(None),
                 failed: AtomicBool::new(false),
@@ -251,10 +307,16 @@ impl Sockets {
                 let span = u32::from(u16::MAX - FIRST_EPHEMERAL) + 1;
                 let start = u32::from(first) % span;
                 let free = |port: &u16| match addr {
-                    Some(_) => !bound.sockets.contains_key(&(addr, *port)) && !bound.sockets.contains_key(&(None, *port)),
+                    Some(_) => {
+                        !bound.sockets.contains_key(&(addr, *port))
+                            && !bound.sockets.contains_key(&(None, *port))
+                    }
                     None => !bound.ports.contains_key(port),
                 };
-                (0..span).map(|step| FIRST_EPHEMERAL + ((start + step) % span) as u16).find(free).ok_or(Error::AddressInUse)?
+                (0..span)
+                    .map(|step| FIRST_EPHEMERAL + ((start + step) % span) as u16)
+                    .find(free)
+                    .ok_or(Error::AddressInUse)?
             }
             port if bound.sockets.contains_key(&(addr, port)) => return Err(Error::AddressInUse),
             port => port,
@@ -273,7 +335,10 @@ impl Sockets {
         match socket.local {
             Local::Any => {
                 let mut any = self.any.write().unwrap_or_else(PoisonError::into_inner);
-                if any.as_ref().is_some_and(|current| Arc::ptr_eq(current, socket)) {
+                if any
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, socket))
+                {
                     *any = None;
                 }
             }
@@ -285,9 +350,16 @@ impl Sockets {
 
     fn remove(&self, key: (Option<IpAddr>, u16), socket: &Arc<Shared>) {
         let mut bound = self.bound.write().unwrap_or_else(PoisonError::into_inner);
-        if bound.sockets.get(&key).is_some_and(|current| Arc::ptr_eq(current, socket)) {
+        if bound
+            .sockets
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(current, socket))
+        {
             bound.sockets.remove(&key);
-            let count = bound.ports.get_mut(&key.1).expect("a bound port is counted");
+            let count = bound
+                .ports
+                .get_mut(&key.1)
+                .expect("a bound port is counted");
             *count -= 1;
             if *count == 0 {
                 bound.ports.remove(&key.1);
@@ -301,12 +373,22 @@ impl Sockets {
     fn find(&self, local: SocketAddr, remote: SocketAddr) -> Option<Arc<Shared>> {
         let takes = |socket: &&Arc<Shared>| socket.peer().is_none_or(|peer| peer == remote);
         let bound = self.bound.read().unwrap_or_else(PoisonError::into_inner);
-        let specific = bound.sockets.get(&(Some(local.ip()), local.port())).filter(takes);
-        if let Some(socket) = specific.or_else(|| bound.sockets.get(&(None, local.port())).filter(takes)) {
+        let specific = bound
+            .sockets
+            .get(&(Some(local.ip()), local.port()))
+            .filter(takes);
+        if let Some(socket) =
+            specific.or_else(|| bound.sockets.get(&(None, local.port())).filter(takes))
+        {
             return Some(socket.clone());
         }
         drop(bound);
-        self.any.read().unwrap_or_else(PoisonError::into_inner).as_ref().filter(takes).cloned()
+        self.any
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(takes)
+            .cloned()
     }
 }
 
@@ -330,8 +412,15 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) {
     };
     // A segment of several datagrams is as long as its packet: the device that joined them
     // may have left the length of the first one in the header.
-    let segment_size = packet.gso.filter(|gso| gso.kind == GsoKind::Udp).map(|gso| gso.segment_size);
-    let len = if segment_size.is_some() { transport.len() } else { header.len };
+    let segment_size = packet
+        .gso
+        .filter(|gso| gso.kind == GsoKind::Udp)
+        .map(|gso| gso.segment_size);
+    let len = if segment_size.is_some() {
+        transport.len()
+    } else {
+        header.len
+    };
     let data = &transport[udp::HEADER_LEN..len];
     let src = SocketAddr::new(packet.src, header.src_port);
     let dst = SocketAddr::new(packet.dst, header.dst_port);
@@ -344,7 +433,14 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) {
     let verify = verify && header.checksum != 0;
     let inner = context.inner;
     let Some(socket) = inner.udp.find(dst, src) else {
-        if verify && !checksum_ok(packet, &transport[..udp::HEADER_LEN], len, Sum::ZERO.bytes(data)) {
+        if verify
+            && !checksum_ok(
+                packet,
+                &transport[..udp::HEADER_LEN],
+                len,
+                Sum::ZERO.bytes(data),
+            )
+        {
             return context.dropped(DropReason::TransportChecksum);
         }
         context.dropped(DropReason::NoSocket);
@@ -356,7 +452,11 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) {
     // The payload to keep: a slice of the memory that was handed over, or a copy where that
     // memory is much larger than the payload or only lent. The copy is summed as it is made.
     let (payload, charge, sum) = match packet.origin {
-        Origin::Handed { bytes, memory } if !Pool::worth_copying(data.len(), memory) => (bytes.slice_ref(data), memory, verify.then(|| Sum::ZERO.bytes(data))),
+        Origin::Handed { bytes, memory } if !Pool::worth_copying(data.len(), memory) => (
+            bytes.slice_ref(data),
+            memory,
+            verify.then(|| Sum::ZERO.bytes(data)),
+        ),
         _ => {
             let mut block = inner.pool.whole(data.len());
             let sum = xtun_wire::checksum::copy(&mut block.spare()[..data.len()], data);
@@ -365,10 +465,26 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) {
             (bytes, size, Some(sum))
         }
     };
-    if verify && !checksum_ok(packet, &transport[..udp::HEADER_LEN], len, sum.expect("a datagram to verify was summed")) {
+    if verify
+        && !checksum_ok(
+            packet,
+            &transport[..udp::HEADER_LEN],
+            len,
+            sum.expect("a datagram to verify was summed"),
+        )
+    {
         return context.dropped(DropReason::TransportChecksum);
     }
-    let datagram = Datagram { src, dst, payload, interface: Some(packet.iface.id), tos: Some(packet.tos), hop_limit: Some(packet.hop_limit), segment_size, link: packet.link_src };
+    let datagram = Datagram {
+        src,
+        dst,
+        payload,
+        interface: Some(packet.iface.id),
+        tos: Some(packet.tos),
+        hop_limit: Some(packet.hop_limit),
+        segment_size,
+        link: packet.link_src,
+    };
     // Datagrams from one address and port always reach the same receive end.
     let end = (socket.key.hash_one(src) % socket.ends.len() as u64) as usize;
     if socket.ends[end].push(&inner.memory, datagram, charge, &mut context.wakers) {
@@ -380,9 +496,16 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) {
 
 /// Hands what an ICMP error says about a datagram from `local` to `remote` to the socket
 /// that sent it. Returns whether there is such a socket.
-pub(crate) fn error(context: &mut Context<'_>, local: SocketAddr, remote: SocketAddr, signal: Signal) -> bool {
+pub(crate) fn error(
+    context: &mut Context<'_>,
+    local: SocketAddr,
+    remote: SocketAddr,
+    signal: Signal,
+) -> bool {
     let inner = context.inner;
-    let Some(socket) = inner.udp.find(local, remote) else { return false };
+    let Some(socket) = inner.udp.find(local, remote) else {
+        return false;
+    };
     if let Signal::TooBig { mtu, packet } = signal {
         // The next datagrams to there are cut to what the path takes.
         let mtu = if mtu == 0 { pmtu::plateau(packet) } else { mtu }.max(pmtu::floor(remote.ip()));
@@ -394,7 +517,10 @@ pub(crate) fn error(context: &mut Context<'_>, local: SocketAddr, remote: Socket
             Signal::Soft(error) => Some(error),
             Signal::HopsExceeded => Some(Error::HostUnreachable),
             Signal::Refused => Some(Error::ConnectionRefused),
-            Signal::TooBig { .. } => socket.options.dont_fragment.then_some(Error::MessageTooLong),
+            Signal::TooBig { .. } => socket
+                .options
+                .dont_fragment
+                .then_some(Error::MessageTooLong),
         };
         if let Some(error) = error {
             socket.fail(error, &mut context.wakers);
@@ -405,7 +531,11 @@ pub(crate) fn error(context: &mut Context<'_>, local: SocketAddr, remote: Socket
 
 /// Where a datagram of `socket` comes from: what the datagram says, as far as the socket
 /// may send from there. `None` for the address leaves it to the route.
-fn source(context: &Context<'_>, socket: &Shared, datagram: &Datagram) -> Result<(Option<IpAddr>, u16)> {
+fn source(
+    context: &Context<'_>,
+    socket: &Shared,
+    datagram: &Datagram,
+) -> Result<(Option<IpAddr>, u16)> {
     let named = (!datagram.src.ip().is_unspecified()).then_some(datagram.src.ip());
     let port = datagram.src.port();
     match socket.local {
@@ -416,7 +546,9 @@ fn source(context: &Context<'_>, socket: &Shared, datagram: &Datagram) -> Result
             Ok((Some(bound.ip()), bound.port()))
         }
         Local::Port(bound) => {
-            if named.is_some_and(|ip| context.config.local_interface(ip).is_none()) || (port != 0 && port != bound) {
+            if named.is_some_and(|ip| context.config.local_interface(ip).is_none())
+                || (port != 0 && port != bound)
+            {
                 return Err(Error::AddressNotAvailable);
             }
             Ok((named, bound))
@@ -442,8 +574,16 @@ pub(crate) fn send(context: &mut Context<'_>, socket: &Shared, datagram: &Datagr
     let iface = &path.interface;
     let inner = context.inner;
     let known = inner.path_mtus.get(dst.ip(), context.now).unwrap_or(0);
-    let limit = if known == 0 || iface.is_loopback() { path.mtu() } else { known.min(path.mtu()) };
-    let headers = if dst.is_ipv4() { crate::wire::ipv4::HEADER_LEN } else { crate::wire::ipv6::HEADER_LEN } + udp::HEADER_LEN;
+    let limit = if known == 0 || iface.is_loopback() {
+        path.mtu()
+    } else {
+        known.min(path.mtu())
+    };
+    let headers = if dst.is_ipv4() {
+        crate::wire::ipv4::HEADER_LEN
+    } else {
+        crate::wire::ipv6::HEADER_LEN
+    } + udp::HEADER_LEN;
     let egress = |payload: SmallVec<[Bytes; 2]>, len: usize, gso: Option<Gso>| -> Result<Egress> {
         if udp::HEADER_LEN + len > 0xffff {
             return Err(Error::MessageTooLong);
@@ -454,15 +594,25 @@ pub(crate) fn send(context: &mut Context<'_>, socket: &Shared, datagram: &Datagr
         egress.dont_fragment = socket.options.dont_fragment;
         egress.may_fragment = !socket.options.dont_fragment;
         egress.mtu = known;
-        egress.flow_label = (inner.keys.flow_label.hash_one((path.src, src_port, dst)) & 0xf_ffff) as u32;
+        egress.flow_label =
+            (inner.keys.flow_label.hash_one((path.src, src_port, dst)) & 0xf_ffff) as u32;
         let mut header = [0u8; udp::HEADER_LEN];
         // The sum of the pseudo header where the checksum goes: whoever finishes it adds the
         // datagram itself.
         let pseudo = ip::pseudo(path.src, dst.ip(), protocol::UDP, udp::HEADER_LEN + len).fold();
-        udp::Header { src_port, dst_port: dst.port(), len: udp::HEADER_LEN + len, checksum: pseudo }.emit(&mut header);
+        udp::Header {
+            src_port,
+            dst_port: dst.port(),
+            len: udp::HEADER_LEN + len,
+            checksum: pseudo,
+        }
+        .emit(&mut header);
         egress.header = SmallVec::from_slice(&header);
         egress.body = payload;
-        egress.checksum = Checksum::Partial { start: 0, offset: 6 };
+        egress.checksum = Checksum::Partial {
+            start: 0,
+            offset: 6,
+        };
         egress.gso = gso;
         egress.owner = (!iface.is_loopback()).then(|| Owner::Socket(socket.budget.clone()));
         egress.link_dst = datagram.link;
@@ -480,9 +630,16 @@ pub(crate) fn send(context: &mut Context<'_>, socket: &Shared, datagram: &Datagr
                 // Segments that the device cuts into the datagrams: as many datagrams in one
                 // as a UDP header can count, and as Linux takes from a device at most.
                 let per = MAX_SEGMENTS.min((0xffff - udp::HEADER_LEN) / size);
-                for piece in (0..payload.len()).step_by(per * size).map(|at| payload.slice(at..(at + per * size).min(payload.len()))) {
+                for piece in (0..payload.len())
+                    .step_by(per * size)
+                    .map(|at| payload.slice(at..(at + per * size).min(payload.len())))
+                {
                     let len = piece.len();
-                    let gso = (len > size).then_some(Gso { kind: GsoKind::Udp, segment_size: size as u16, header_len: 0 });
+                    let gso = (len > size).then_some(Gso {
+                        kind: GsoKind::Udp,
+                        segment_size: size as u16,
+                        header_len: 0,
+                    });
                     let egress = egress(SmallVec::from_iter([piece]), len, gso)?;
                     ip::send(context, &path, egress)?;
                 }

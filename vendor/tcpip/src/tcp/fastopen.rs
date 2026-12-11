@@ -42,7 +42,10 @@ pub(crate) fn cookie(keys: &Keys, peer: IpAddr, now: Instant) -> Cookie {
 /// Whether `brought` is a cookie the server gave the client at `peer` not too long ago.
 pub(crate) fn check(keys: &Keys, peer: IpAddr, brought: Cookie, now: Instant) -> bool {
     let current = period(now);
-    [Some(current), current.checked_sub(1)].into_iter().flatten().any(|period| made(keys, peer, period) == brought)
+    [Some(current), current.checked_sub(1)]
+        .into_iter()
+        .flatten()
+        .any(|period| made(keys, peer, period) == brought)
 }
 
 /// What the SYN of a connection that is being opened does about Fast Open.
@@ -71,27 +74,47 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub fn new(key: Key) -> Cache {
-        Cache { servers: HashMap::with_hasher(key) }
+        Cache {
+            servers: HashMap::with_hasher(key),
+        }
     }
 
     /// What a SYN to `peer` does about Fast Open at `now`; nothing while the server is set
     /// aside.
     pub fn plan(&mut self, peer: IpAddr, now: Instant) -> Option<Client> {
-        let Some(server) = self.servers.get_mut(&peer) else { return Some(Client::Request) };
+        let Some(server) = self.servers.get_mut(&peer) else {
+            return Some(Client::Request);
+        };
         if now < server.set_aside {
             return None;
         }
         server.used = now;
-        Some(server.cookie.map_or(Client::Request, |(cookie, mss)| Client::Cookie { cookie, mss }))
+        Some(
+            server
+                .cookie
+                .map_or(Client::Request, |(cookie, mss)| Client::Cookie {
+                    cookie,
+                    mss,
+                }),
+        )
     }
 
     fn server(&mut self, peer: IpAddr, now: Instant) -> &mut Server {
         if self.servers.len() >= REMEMBERED && !self.servers.contains_key(&peer) {
             // The one that was not used for the longest gives its place.
-            let oldest = self.servers.iter().min_by_key(|(_, server)| server.used).map(|(peer, _)| *peer);
-            self.servers.remove(&oldest.expect("a full cache has an oldest entry"));
+            let oldest = self
+                .servers
+                .iter()
+                .min_by_key(|(_, server)| server.used)
+                .map(|(peer, _)| *peer);
+            self.servers
+                .remove(&oldest.expect("a full cache has an oldest entry"));
         }
-        self.servers.entry(peer).or_insert(Server { cookie: None, set_aside: Instant::ZERO, used: now })
+        self.servers.entry(peer).or_insert(Server {
+            cookie: None,
+            set_aside: Instant::ZERO,
+            used: now,
+        })
     }
 
     /// Notes the cookie that the server at `peer` gave, and the segment size it named.
@@ -128,8 +151,16 @@ mod tests {
         let now = Instant::from_secs(1000);
         assert_eq!(cookie(&keys, ip(1), now), cookie(&keys, ip(1), now));
         assert_ne!(cookie(&keys, ip(1), now), cookie(&keys, ip(2), now));
-        assert_ne!(cookie(&keys, ip(1), now), cookie(&Keys::new([2; 32]), ip(1), now));
-        assert_eq!(cookie(&keys, "fd00::1".parse().unwrap(), now).as_bytes().len(), 8);
+        assert_ne!(
+            cookie(&keys, ip(1), now),
+            cookie(&Keys::new([2; 32]), ip(1), now)
+        );
+        assert_eq!(
+            cookie(&keys, "fd00::1".parse().unwrap(), now)
+                .as_bytes()
+                .len(),
+            8
+        );
         assert!(check(&keys, ip(1), cookie(&keys, ip(1), now), now));
         assert!(!check(&keys, ip(2), cookie(&keys, ip(1), now), now));
     }
@@ -140,7 +171,10 @@ mod tests {
         let day = KEY_LIFE.as_secs();
         let given = Instant::from_secs(day * 10 + 5);
         let brought = cookie(&keys, ip(1), given);
-        assert!(check(&keys, ip(1), brought, Instant::from_secs(day * 11 + 1)), "the key after the one it was made with is in use");
+        assert!(
+            check(&keys, ip(1), brought, Instant::from_secs(day * 11 + 1)),
+            "the key after the one it was made with is in use"
+        );
         assert!(!check(&keys, ip(1), brought, Instant::from_secs(day * 12)));
         // The stack gives out another one by then.
         assert_ne!(cookie(&keys, ip(1), Instant::from_secs(day * 12)), brought);
@@ -153,7 +187,13 @@ mod tests {
         assert_eq!(cache.plan(ip(1), now), Some(Client::Request));
         let given = Cookie::new(&[7; 8]).unwrap();
         cache.learned(ip(1), given, 1400, now);
-        assert_eq!(cache.plan(ip(1), now), Some(Client::Cookie { cookie: given, mss: 1400 }));
+        assert_eq!(
+            cache.plan(ip(1), now),
+            Some(Client::Cookie {
+                cookie: given,
+                mss: 1400
+            })
+        );
         assert_eq!(cache.plan(ip(2), now), Some(Client::Request));
         // The server no longer knows the cookie.
         cache.refused(ip(1));
@@ -162,7 +202,13 @@ mod tests {
         cache.learned(ip(1), given, 1400, now);
         cache.unanswered(ip(1), now);
         assert_eq!(cache.plan(ip(1), now + Duration::from_secs(3599)), None);
-        assert_eq!(cache.plan(ip(1), now + Duration::from_secs(3600)), Some(Client::Cookie { cookie: given, mss: 1400 }));
+        assert_eq!(
+            cache.plan(ip(1), now + Duration::from_secs(3600)),
+            Some(Client::Cookie {
+                cookie: given,
+                mss: 1400
+            })
+        );
         cache.unanswered(ip(3), now);
         assert_eq!(cache.plan(ip(3), now), None);
     }
@@ -175,10 +221,19 @@ mod tests {
             cache.learned(ip(index), given, 1460, Instant::from_secs(u64::from(index)));
         }
         // The first one is used again; the second is now the oldest.
-        assert!(matches!(cache.plan(ip(0), Instant::from_secs(5000)), Some(Client::Cookie { .. })));
+        assert!(matches!(
+            cache.plan(ip(0), Instant::from_secs(5000)),
+            Some(Client::Cookie { .. })
+        ));
         cache.learned(ip(100_000), given, 1460, Instant::from_secs(5001));
         assert_eq!(cache.servers.len(), REMEMBERED);
-        assert_eq!(cache.plan(ip(1), Instant::from_secs(5002)), Some(Client::Request));
-        assert!(matches!(cache.plan(ip(0), Instant::from_secs(5002)), Some(Client::Cookie { .. })));
+        assert_eq!(
+            cache.plan(ip(1), Instant::from_secs(5002)),
+            Some(Client::Request)
+        );
+        assert!(matches!(
+            cache.plan(ip(0), Instant::from_secs(5002)),
+            Some(Client::Cookie { .. })
+        ));
     }
 }

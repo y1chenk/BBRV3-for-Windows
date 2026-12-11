@@ -93,7 +93,12 @@ pub struct Packet<'a> {
 
 impl std::fmt::Debug for Packet<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Packet").field("src", &self.src()).field("dst", &self.dst()).field("protocol", &self.protocol).field("len", &self.len()).finish()
+        f.debug_struct("Packet")
+            .field("src", &self.src())
+            .field("dst", &self.dst())
+            .field("protocol", &self.protocol)
+            .field("len", &self.len())
+            .finish()
     }
 }
 
@@ -117,8 +122,27 @@ pub(crate) fn head_len(transport: usize, total: usize) -> usize {
 
 impl<'a> Packet<'a> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(head: &'a mut SmallVec<[u8; 128]>, rest: &'a [&'a [u8]], transport: usize, protocol: u8, first: bool, checksum: Checksum, arrived: Option<u32>, leaves: Option<u32>) -> Packet<'a> {
-        Packet { head, rest, transport, protocol, first, checksum, arrived, leaves, changed: false }
+    pub(crate) fn new(
+        head: &'a mut SmallVec<[u8; 128]>,
+        rest: &'a [&'a [u8]],
+        transport: usize,
+        protocol: u8,
+        first: bool,
+        checksum: Checksum,
+        arrived: Option<u32>,
+        leaves: Option<u32>,
+    ) -> Packet<'a> {
+        Packet {
+            head,
+            rest,
+            transport,
+            protocol,
+            first,
+            checksum,
+            arrived,
+            leaves,
+            changed: false,
+        }
     }
 
     /// Whether a hook has changed the packet.
@@ -133,18 +157,26 @@ impl<'a> Packet<'a> {
     /// Where the packet comes from.
     pub fn src(&self) -> IpAddr {
         if self.v6() {
-            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&self.head[8..24]).expect("sixteen bytes")))
+            IpAddr::V6(Ipv6Addr::from(
+                <[u8; 16]>::try_from(&self.head[8..24]).expect("sixteen bytes"),
+            ))
         } else {
-            IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&self.head[12..16]).expect("four bytes")))
+            IpAddr::V4(Ipv4Addr::from(
+                <[u8; 4]>::try_from(&self.head[12..16]).expect("four bytes"),
+            ))
         }
     }
 
     /// Where the packet goes.
     pub fn dst(&self) -> IpAddr {
         if self.v6() {
-            IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&self.head[24..40]).expect("sixteen bytes")))
+            IpAddr::V6(Ipv6Addr::from(
+                <[u8; 16]>::try_from(&self.head[24..40]).expect("sixteen bytes"),
+            ))
         } else {
-            IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&self.head[16..20]).expect("four bytes")))
+            IpAddr::V4(Ipv4Addr::from(
+                <[u8; 4]>::try_from(&self.head[16..20]).expect("four bytes"),
+            ))
         }
     }
 
@@ -155,12 +187,20 @@ impl<'a> Packet<'a> {
 
     /// The type of service or traffic class.
     pub fn tos(&self) -> u8 {
-        if self.v6() { (self.head[0] << 4) | (self.head[1] >> 4) } else { self.head[1] }
+        if self.v6() {
+            (self.head[0] << 4) | (self.head[1] >> 4)
+        } else {
+            self.head[1]
+        }
     }
 
     /// How many hops the packet has left.
     pub fn hop_limit(&self) -> u8 {
-        if self.v6() { self.head[7] } else { self.head[8] }
+        if self.v6() {
+            self.head[7]
+        } else {
+            self.head[8]
+        }
     }
 
     /// How long the packet is, from its IP header on.
@@ -185,17 +225,22 @@ impl<'a> Packet<'a> {
 
     /// Whether the packet carries the ports of a TCP or UDP header.
     fn has_ports(&self) -> bool {
-        self.first && matches!(self.protocol, protocol::TCP | protocol::UDP) && self.head.len() >= self.transport + 4
+        self.first
+            && matches!(self.protocol, protocol::TCP | protocol::UDP)
+            && self.head.len() >= self.transport + 4
     }
 
     /// The port the packet comes from, if it carries TCP or UDP and is no later fragment.
     pub fn src_port(&self) -> Option<u16> {
-        self.has_ports().then(|| u16::from_be_bytes([self.head[self.transport], self.head[self.transport + 1]]))
+        self.has_ports()
+            .then(|| u16::from_be_bytes([self.head[self.transport], self.head[self.transport + 1]]))
     }
 
     /// The port the packet goes to, if it carries TCP or UDP and is no later fragment.
     pub fn dst_port(&self) -> Option<u16> {
-        self.has_ports().then(|| u16::from_be_bytes([self.head[self.transport + 2], self.head[self.transport + 3]]))
+        self.has_ports().then(|| {
+            u16::from_be_bytes([self.head[self.transport + 2], self.head[self.transport + 3]])
+        })
     }
 
     /// The whole packet in one piece, from its IP header on.
@@ -222,7 +267,10 @@ impl<'a> Packet<'a> {
             return None;
         }
         // A datagram over IPv4 that has no checksum stays without one.
-        let none = self.protocol == protocol::UDP && !self.v6() && self.head[at..at + 2] == [0, 0] && !matches!(self.checksum, Checksum::Partial { .. });
+        let none = self.protocol == protocol::UDP
+            && !self.v6()
+            && self.head[at..at + 2] == [0, 0]
+            && !matches!(self.checksum, Checksum::Partial { .. });
         (!none).then_some(at)
     }
 
@@ -239,7 +287,11 @@ impl<'a> Packet<'a> {
         let sum = Sum::ZERO.word(sum).bytes(&inverted).bytes(new).fold();
         let field = if finished { !sum } else { sum };
         // A finished UDP checksum of zero is written as all ones.
-        let field = if finished && field == 0 && self.protocol == protocol::UDP && at != 10 { 0xffff } else { field };
+        let field = if finished && field == 0 && self.protocol == protocol::UDP && at != 10 {
+            0xffff
+        } else {
+            field
+        };
         self.head[at..at + 2].copy_from_slice(&field.to_be_bytes());
     }
 
@@ -315,7 +367,10 @@ impl<'a> Packet<'a> {
     /// Changes the type of service or traffic class.
     pub fn set_tos(&mut self, tos: u8) {
         if self.v6() {
-            let bytes = [(self.head[0] & 0xf0) | (tos >> 4), (self.head[1] & 0x0f) | (tos << 4)];
+            let bytes = [
+                (self.head[0] & 0xf0) | (tos >> 4),
+                (self.head[1] & 0x0f) | (tos << 4),
+            ];
             self.write(0, &bytes, Field::Header);
         } else {
             // With its neighbour in the header, so that the checksum sees a whole word.
@@ -342,12 +397,20 @@ pub(crate) fn layout(data: &[u8]) -> Option<(usize, u8, bool)> {
     match data.first()? >> 4 {
         4 => {
             let header = ipv4::Header::parse(data, false).ok()?;
-            Some((header.header_len, header.protocol, header.fragment_offset == 0))
+            Some((
+                header.header_len,
+                header.protocol,
+                header.fragment_offset == 0,
+            ))
         }
         6 => {
             let header = ipv6::Header::parse(data).ok()?;
             let upper = ipv6::walk(data, &header).ok()?;
-            Some((upper.offset, upper.protocol, upper.fragment.is_none_or(|fragment| fragment.offset == 0)))
+            Some((
+                upper.offset,
+                upper.protocol,
+                upper.fragment.is_none_or(|fragment| fragment.offset == 0),
+            ))
         }
         _ => None,
     }
@@ -362,18 +425,42 @@ mod tests {
     fn datagram(v6: bool, payload: &[u8]) -> Vec<u8> {
         let len = udp::HEADER_LEN + payload.len();
         let mut transport = vec![0u8; udp::HEADER_LEN];
-        udp::Header { src_port: 1000, dst_port: 53, len, checksum: 0 }.emit(&mut transport);
+        udp::Header {
+            src_port: 1000,
+            dst_port: 53,
+            len,
+            checksum: 0,
+        }
+        .emit(&mut transport);
         transport.extend_from_slice(payload);
         let (mut packet, pseudo) = if v6 {
-            let (src, dst): (Ipv6Addr, Ipv6Addr) = ("fd00::2".parse().unwrap(), "fd00::1".parse().unwrap());
+            let (src, dst): (Ipv6Addr, Ipv6Addr) =
+                ("fd00::2".parse().unwrap(), "fd00::1".parse().unwrap());
             let mut packet = vec![0u8; ipv6::HEADER_LEN];
             ipv6::Header::new(src, dst, protocol::UDP, len).emit(&mut packet);
-            (packet, xtun_wire::checksum::pseudo_v6(&src.octets(), &dst.octets(), protocol::UDP, len as u32))
+            (
+                packet,
+                xtun_wire::checksum::pseudo_v6(
+                    &src.octets(),
+                    &dst.octets(),
+                    protocol::UDP,
+                    len as u32,
+                ),
+            )
         } else {
-            let (src, dst): (Ipv4Addr, Ipv4Addr) = ("10.0.0.2".parse().unwrap(), "10.0.0.1".parse().unwrap());
+            let (src, dst): (Ipv4Addr, Ipv4Addr) =
+                ("10.0.0.2".parse().unwrap(), "10.0.0.1".parse().unwrap());
             let mut packet = vec![0u8; ipv4::HEADER_LEN];
             ipv4::Header::new(src, dst, protocol::UDP, len).emit(&[], &mut packet);
-            (packet, xtun_wire::checksum::pseudo_v4(&src.octets(), &dst.octets(), protocol::UDP, len as u16))
+            (
+                packet,
+                xtun_wire::checksum::pseudo_v4(
+                    &src.octets(),
+                    &dst.octets(),
+                    protocol::UDP,
+                    len as u16,
+                ),
+            )
         };
         let checksum = pseudo.bytes(&transport).checksum();
         transport[6..8].copy_from_slice(&checksum.to_be_bytes());
@@ -387,10 +474,26 @@ mod tests {
         let len = packet.len() - transport;
         if packet[0] >> 4 == 4 {
             let header = ipv4::Header::parse(packet, true).unwrap();
-            xtun_wire::checksum::pseudo_v4(&header.src.octets(), &header.dst.octets(), protocol::UDP, len as u16).bytes(&packet[transport..]).fold() == 0xffff
+            xtun_wire::checksum::pseudo_v4(
+                &header.src.octets(),
+                &header.dst.octets(),
+                protocol::UDP,
+                len as u16,
+            )
+            .bytes(&packet[transport..])
+            .fold()
+                == 0xffff
         } else {
             let header = ipv6::Header::parse(packet).unwrap();
-            xtun_wire::checksum::pseudo_v6(&header.src.octets(), &header.dst.octets(), protocol::UDP, len as u32).bytes(&packet[transport..]).fold() == 0xffff
+            xtun_wire::checksum::pseudo_v6(
+                &header.src.octets(),
+                &header.dst.octets(),
+                protocol::UDP,
+                len as u32,
+            )
+            .bytes(&packet[transport..])
+            .fold()
+                == 0xffff
         }
     }
 
@@ -403,8 +506,25 @@ mod tests {
             let cut = head_len(transport, whole.len());
             let mut head: SmallVec<[u8; 128]> = SmallVec::from_slice(&whole[..cut]);
             let rest = [&whole[cut..]];
-            let mut packet = Packet::new(&mut head, &rest, transport, protocol, first, Checksum::Valid, Some(1), None);
-            assert_eq!((packet.src_port(), packet.dst_port(), packet.protocol(), packet.len()), (Some(1000), Some(53), protocol::UDP, whole.len()));
+            let mut packet = Packet::new(
+                &mut head,
+                &rest,
+                transport,
+                protocol,
+                first,
+                Checksum::Valid,
+                Some(1),
+                None,
+            );
+            assert_eq!(
+                (
+                    packet.src_port(),
+                    packet.dst_port(),
+                    packet.protocol(),
+                    packet.len()
+                ),
+                (Some(1000), Some(53), protocol::UDP, whole.len())
+            );
             assert_eq!(packet.to_vec(), whole);
             assert!(!packet.changed());
             // The same values change nothing.
@@ -421,7 +541,15 @@ mod tests {
             packet.set_tos(0xb8);
             packet.set_hop_limit(7);
             assert!(packet.changed());
-            assert_eq!((packet.src_port(), packet.dst_port(), packet.tos(), packet.hop_limit()), (Some(40_000), Some(5353), 0xb8, 7));
+            assert_eq!(
+                (
+                    packet.src_port(),
+                    packet.dst_port(),
+                    packet.tos(),
+                    packet.hop_limit()
+                ),
+                (Some(40_000), Some(5353), 0xb8, 7)
+            );
             let changed = packet.to_vec();
             assert!(sums_right(&changed), "over IPv6: {v6}");
             assert_eq!(changed[cut..], whole[cut..]);
@@ -435,10 +563,31 @@ mod tests {
         let whole = datagram(false, b"payload");
         let (transport, protocol, first) = layout(&whole).unwrap();
         let len = whole.len() - transport;
-        let pseudo = |src: &str, dst: &str| xtun_wire::checksum::pseudo_v4(&src.parse::<Ipv4Addr>().unwrap().octets(), &dst.parse::<Ipv4Addr>().unwrap().octets(), protocol::UDP, len as u16).fold();
+        let pseudo = |src: &str, dst: &str| {
+            xtun_wire::checksum::pseudo_v4(
+                &src.parse::<Ipv4Addr>().unwrap().octets(),
+                &dst.parse::<Ipv4Addr>().unwrap().octets(),
+                protocol::UDP,
+                len as u16,
+            )
+            .fold()
+        };
         let mut head: SmallVec<[u8; 128]> = SmallVec::from_slice(&whole);
-        head[transport + 6..transport + 8].copy_from_slice(&pseudo("10.0.0.2", "10.0.0.1").to_be_bytes());
-        let mut packet = Packet::new(&mut head, &[], transport, protocol, first, Checksum::Partial { start: 0, offset: 6 }, None, Some(1));
+        head[transport + 6..transport + 8]
+            .copy_from_slice(&pseudo("10.0.0.2", "10.0.0.1").to_be_bytes());
+        let mut packet = Packet::new(
+            &mut head,
+            &[],
+            transport,
+            protocol,
+            first,
+            Checksum::Partial {
+                start: 0,
+                offset: 6,
+            },
+            None,
+            Some(1),
+        );
         packet.set_src("192.0.2.99".parse().unwrap());
         // The ports are no part of the pseudo header: the device adds them with the rest of
         // the datagram, and the sum so far stays as it is for them.
@@ -459,7 +608,16 @@ mod tests {
         let (transport, protocol, first) = layout(&whole).unwrap();
         assert!(!first);
         let mut head: SmallVec<[u8; 128]> = SmallVec::from_slice(&whole);
-        let mut packet = Packet::new(&mut head, &[], transport, protocol, first, Checksum::Valid, None, None);
+        let mut packet = Packet::new(
+            &mut head,
+            &[],
+            transport,
+            protocol,
+            first,
+            Checksum::Valid,
+            None,
+            None,
+        );
         assert_eq!((packet.src_port(), packet.set_dst_port(9)), (None, false));
         // Its addresses change without a transport checksum to follow.
         let before = packet.to_vec();

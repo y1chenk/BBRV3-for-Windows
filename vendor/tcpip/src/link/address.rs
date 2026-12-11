@@ -81,13 +81,18 @@ impl Probing {
 
     /// Whether the interface is still asking for `addr`.
     fn asks_for(&self, addr: IpAddr) -> bool {
-        self.taking().get(&addr).is_some_and(|taking| matches!(taking.step, Step::Probe(_)))
+        self.taking()
+            .get(&addr)
+            .is_some_and(|taking| matches!(taking.step, Step::Probe(_)))
     }
 
     /// Stops everything about `addr`.
     pub fn forget(&self, addr: IpAddr) {
         self.taking().remove(&addr);
-        self.defended.lock().unwrap_or_else(PoisonError::into_inner).remove(&addr);
+        self.defended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&addr);
     }
 }
 
@@ -107,16 +112,37 @@ pub(crate) fn with_id(prefix: Ipv6Addr, id: u64) -> Ipv6Addr {
 
 /// Starts taking `addr` into use at `now`. An interface that looks for conflicts probes
 /// first; one that does not says at once that an IPv4 address is its own.
-pub(crate) fn begin(inner: &Inner, iface: &Arc<Iface>, link: &Link, addr: IpAddr, probe: bool, now: Instant) {
-    let step = if probe { Step::Probe(0) } else { Step::Announce(0) };
+pub(crate) fn begin(
+    inner: &Inner,
+    iface: &Arc<Iface>,
+    link: &Link,
+    addr: IpAddr,
+    probe: bool,
+    now: Instant,
+) {
+    let step = if probe {
+        Step::Probe(0)
+    } else {
+        Step::Announce(0)
+    };
     if !probe && addr.is_ipv6() {
         // It is the interface's as it is.
         return super::router::address_ready(inner, iface, addr, now);
     }
     let iface = iface.id;
     // Hosts that start together do not all ask in the same instant.
-    let wait = if probe { Duration::from_millis(inner.random_below(PROBE_WAIT.as_millis() as u64 + 1)) } else { Duration::ZERO };
-    link.probing.taking().insert(addr, Taking { step, due: now + wait });
+    let wait = if probe {
+        Duration::from_millis(inner.random_below(PROBE_WAIT.as_millis() as u64 + 1))
+    } else {
+        Duration::ZERO
+    };
+    link.probing.taking().insert(
+        addr,
+        Taking {
+            step,
+            due: now + wait,
+        },
+    );
     schedule(inner, now + wait, Event::Address { iface, addr });
 }
 
@@ -124,7 +150,9 @@ pub(crate) fn begin(inner: &Inner, iface: &Arc<Iface>, link: &Link, addr: IpAddr
 fn arp_for(iface: &Iface, addr: Ipv4Addr, claim: bool) -> arp::Packet {
     arp::Packet {
         operation: arp::Operation::Request,
-        sender_hardware: iface.link_address().expect("an Ethernet interface has a hardware address"),
+        sender_hardware: iface
+            .link_address()
+            .expect("an Ethernet interface has a hardware address"),
         sender_protocol: if claim { addr } else { Ipv4Addr::UNSPECIFIED },
         target_hardware: Address::default(),
         target_protocol: addr,
@@ -133,33 +161,66 @@ fn arp_for(iface: &Iface, addr: Ipv4Addr, claim: bool) -> arp::Packet {
 
 /// Does the next step about an address the interface is taking into use.
 pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr) {
-    let Some(link) = iface.state.link.as_ref() else { return };
+    let Some(link) = iface.state.link.as_ref() else {
+        return;
+    };
     let now = context.now;
     let mut taking = link.probing.taking();
-    let Some(entry) = taking.get_mut(&addr) else { return };
+    let Some(entry) = taking.get_mut(&addr) else {
+        return;
+    };
     if entry.due > now {
         return;
     }
-    let event = Event::Address { iface: iface.id, addr };
+    let event = Event::Address {
+        iface: iface.id,
+        addr,
+    };
     let inner = context.inner;
     let again = |entry: &mut Taking, step: Step, wait: Duration| {
-        *entry = Taking { step, due: now + wait };
+        *entry = Taking {
+            step,
+            due: now + wait,
+        };
         schedule(inner, now + wait, event);
     };
     match (addr, entry.step) {
         (IpAddr::V4(v4), Step::Probe(sent)) if sent < PROBES_V4 => {
             let last = sent + 1 == PROBES_V4;
-            let wait = if last { ANNOUNCE_WAIT } else { PROBE_MIN + Duration::from_millis(context.inner.random_below((PROBE_MAX - PROBE_MIN).as_millis() as u64 + 1)) };
+            let wait = if last {
+                ANNOUNCE_WAIT
+            } else {
+                PROBE_MIN
+                    + Duration::from_millis(
+                        context
+                            .inner
+                            .random_below((PROBE_MAX - PROBE_MIN).as_millis() as u64 + 1),
+                    )
+            };
             again(entry, Step::Probe(sent + 1), wait);
             drop(taking);
-            send_arp(context, iface, 0, Address::BROADCAST, &arp_for(iface, v4, false));
+            send_arp(
+                context,
+                iface,
+                0,
+                Address::BROADCAST,
+                &arp_for(iface, v4, false),
+            );
         }
         (IpAddr::V4(v4), Step::Probe(_)) => {
             // Nobody has claimed it: it is the interface's, which says so.
             again(entry, Step::Announce(1), ANNOUNCE_INTERVAL);
             drop(taking);
-            context.inner.settle_address(iface.id, addr, AddressStatus::Assigned);
-            send_arp(context, iface, 0, Address::BROADCAST, &arp_for(iface, v4, true));
+            context
+                .inner
+                .settle_address(iface.id, addr, AddressStatus::Assigned);
+            send_arp(
+                context,
+                iface,
+                0,
+                Address::BROADCAST,
+                &arp_for(iface, v4, true),
+            );
         }
         (IpAddr::V4(v4), Step::Announce(sent)) => {
             if sent + 1 < ANNOUNCEMENTS {
@@ -168,19 +229,37 @@ pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr
                 taking.remove(&addr);
             }
             drop(taking);
-            send_arp(context, iface, 0, Address::BROADCAST, &arp_for(iface, v4, true));
+            send_arp(
+                context,
+                iface,
+                0,
+                Address::BROADCAST,
+                &arp_for(iface, v4, true),
+            );
         }
         (IpAddr::V6(v6), Step::Probe(sent)) if sent < PROBES_V6 => {
             again(entry, Step::Probe(sent + 1), RETRANS);
             drop(taking);
             // From no address, to the group of the address: whoever has it answers.
-            let message = ndp::Message::NeighborSolicit { target: v6, options: ndp::Options::default() };
-            send_ndp(context, iface, Ipv6Addr::UNSPECIFIED, ndp::solicited_node(v6), None, &message);
+            let message = ndp::Message::NeighborSolicit {
+                target: v6,
+                options: ndp::Options::default(),
+            };
+            send_ndp(
+                context,
+                iface,
+                Ipv6Addr::UNSPECIFIED,
+                ndp::solicited_node(v6),
+                None,
+                &message,
+            );
         }
         (IpAddr::V6(_), _) => {
             taking.remove(&addr);
             drop(taking);
-            context.inner.settle_address(iface.id, addr, AddressStatus::Assigned);
+            context
+                .inner
+                .settle_address(iface.id, addr, AddressStatus::Assigned);
             super::router::address_ready(context.inner, iface, addr, now);
         }
     }
@@ -189,16 +268,27 @@ pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr
 /// Gives up an address that another host turned out to have.
 fn duplicate(context: &mut Context<'_>, iface: &Arc<Iface>, link: &Link, addr: IpAddr) {
     link.probing.forget(addr);
-    context.inner.settle_address(iface.id, addr, AddressStatus::Duplicate);
+    context
+        .inner
+        .settle_address(iface.id, addr, AddressStatus::Duplicate);
     super::router::address_failed(context, iface, addr);
 }
 
 /// Looks at an ARP packet of another host for what it says about the addresses of the
 /// interface (RFC 5227, sections 2.1.1 and 2.4). Returns whether the packet claims one of
 /// them: such a packet is answered here and tells nothing else.
-pub(crate) fn arp_seen(context: &mut Context<'_>, iface: &Arc<Iface>, packet: &arp::Packet) -> bool {
-    let Some(link) = iface.state.link.as_ref() else { return false };
-    let (sender, target) = (IpAddr::V4(packet.sender_protocol), IpAddr::V4(packet.target_protocol));
+pub(crate) fn arp_seen(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    packet: &arp::Packet,
+) -> bool {
+    let Some(link) = iface.state.link.as_ref() else {
+        return false;
+    };
+    let (sender, target) = (
+        IpAddr::V4(packet.sender_protocol),
+        IpAddr::V4(packet.target_protocol),
+    );
     // Someone uses an address the interface is asking for, or asks for it too.
     if link.probing.asks_for(sender) {
         duplicate(context, iface, link, sender);
@@ -214,19 +304,39 @@ pub(crate) fn arp_seen(context: &mut Context<'_>, iface: &Arc<Iface>, packet: &a
         return false;
     }
     let now = context.now;
-    let mut defended = link.probing.defended.lock().unwrap_or_else(PoisonError::into_inner);
-    if defended.get(&sender).is_none_or(|last| now.since(*last) >= DEFEND_INTERVAL) {
+    let mut defended = link
+        .probing
+        .defended
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if defended
+        .get(&sender)
+        .is_none_or(|last| now.since(*last) >= DEFEND_INTERVAL)
+    {
         defended.insert(sender, now);
         drop(defended);
-        send_arp(context, iface, 0, Address::BROADCAST, &arp_for(iface, packet.sender_protocol, true));
+        send_arp(
+            context,
+            iface,
+            0,
+            Address::BROADCAST,
+            &arp_for(iface, packet.sender_protocol, true),
+        );
     }
     true
 }
 
 /// Looks at a neighbor solicitation for `target`: one that comes from no address is another
 /// host asking for an address this interface is asking for too (RFC 4862, section 5.4.3).
-pub(crate) fn solicit_seen(context: &mut Context<'_>, iface: &Arc<Iface>, target: Ipv6Addr, from_nobody: bool) {
-    let Some(link) = iface.state.link.as_ref() else { return };
+pub(crate) fn solicit_seen(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    target: Ipv6Addr,
+    from_nobody: bool,
+) {
+    let Some(link) = iface.state.link.as_ref() else {
+        return;
+    };
     if from_nobody && link.probing.asks_for(IpAddr::V6(target)) {
         duplicate(context, iface, link, IpAddr::V6(target));
     }
@@ -235,7 +345,9 @@ pub(crate) fn solicit_seen(context: &mut Context<'_>, iface: &Arc<Iface>, target
 /// Looks at a neighbor advertisement for `target`: someone has an address this interface is
 /// asking for (RFC 4862, section 5.4.4).
 pub(crate) fn advert_seen(context: &mut Context<'_>, iface: &Arc<Iface>, target: Ipv6Addr) {
-    let Some(link) = iface.state.link.as_ref() else { return };
+    let Some(link) = iface.state.link.as_ref() else {
+        return;
+    };
     if link.probing.asks_for(IpAddr::V6(target)) {
         duplicate(context, iface, link, IpAddr::V6(target));
     }

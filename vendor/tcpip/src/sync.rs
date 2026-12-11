@@ -9,7 +9,9 @@ pub(crate) use std::sync::{Mutex, MutexGuard, RwLock};
 
 pub(crate) mod atomic {
     #[cfg(tcpip_shuttle)]
-    pub(crate) use shuttle::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize};
+    pub(crate) use shuttle::sync::atomic::{
+        AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
+    };
     pub(crate) use std::sync::atomic::Ordering;
     #[cfg(not(tcpip_shuttle))]
     pub(crate) use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize};

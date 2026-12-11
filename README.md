@@ -4,107 +4,113 @@
 
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-orange) ![Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue) ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
-Windows TCP doesn't come with BBRv3, and high-latency international traffic often leaves bandwidth on the table. This project is a selective split TCP proxy written in Rust 2024 that runs in user mode (Ring 3). It uses WinDivert in Ring 0 to intercept outbound SYNs for selected IPv4/IPv6 destinations. If the handshake shows a high RTT, it takes over the connection and applies Google BBRv3 (`bbr-v3-2026-09-16-01`). The remote service doesn't need any changes.
+Windows still doesn't ship BBRv3 in its native TCP stack. On high-latency international routes or links with occasional packet loss, traditional congestion control backs off aggressively and leaves a lot of bandwidth unused.
 
-* **Current status**: `v0.1.1` dev preview. The local benchmarks and C differential tests passed, but **I can't afford a two-host physical test setup**, so I haven't stress-tested it across a real network yet. If you've got two Windows Server machines or a high-latency link, grab it and give it a spin. If you hit a problem, open an issue.
-* **Core architecture**: The TCP stack, pacing, and BBRv3 state machine all run in Ring 3 (`bbr3-edge-relay.exe`). Packet capture and reinjection use the officially signed `WinDivert64.sys` driver (WFP). See [docs/data-plane.md](docs/data-plane.md) for details.
+This project is a transparent local Split-TCP accelerator written in **Rust (Edition 2024)**, supporting both a **Hybrid XDP + MinimalWFP** data plane and a **WinDivert** compatibility backend. You don't need to modify remote servers or configure SOCKS/HTTP proxies per app — outbound TCP traffic from your Windows machine is transparently handed to **Google BBRv3 (`bbr-v3-2026-09-16-01`)**.
 
-## Todo / What's still missing
+* **Current status**: `v0.1.1` preview. Unit/integration tests, C-oracle differential tests against Google's BBRv3 source, and real-world traffic on consumer NICs (e.g. Intel I225-V) over both `HybridGenericXDP+MinimalWFP` and `WinDivert` are up and running. Two-host 25–100 GbE Native XDP hardware stress testing is still waiting on lab hardware — if you have the gear or a high-latency link, give it a spin and open an issue if anything breaks.
+* **Components**: Native Direct2D GUI (`bbr3-gui.exe`), background Windows Service & data plane (`bbr3-edge-relay.exe`), UAC elevation helper (`bbr3-helper.exe`), and installer (`bbr3-setup.exe`).
 
-- [ ] Gateway forwarding mode (currently only `local_host` is supported)
-- [ ] Two-host stress testing over a real high-latency link (volunteers welcome)
-- [ ] Validate ICMPv6 Packet Too Big and physical IPv6 path MTU
+---
 
-## Quick Start
+## 3-Step Quick Start
 
-### 1. Build & Deploy
+You don't need to compile anything to try it out:
 
-You'll need stable Rust (tested with `1.100.0`), VS C++ Build Tools, and the Windows SDK. Open an **x64 Native Tools Command Prompt** and build:
+### 1. Download the release archive
+Grab the latest `bbr3-edge-relay-v0.1.1-windows-x64.zip` from [Releases](https://github.com/y1chenk/BBRV3-for-Windows/releases) and extract it to a permanent folder (e.g. `C:\BBR3`).
 
-```powershell
-rustup target add x86_64-pc-windows-msvc
-cargo build --release --locked --target x86_64-pc-windows-msvc
-cargo test --locked --all-targets --target x86_64-pc-windows-msvc
-```
+### 2. Add the signed driver
+We don't redistribute third-party kernel drivers inside the zip — grab them directly from upstream:
 
-Take `target/x86_64-pc-windows-msvc/release/bbr3-edge-relay.exe` and `config.example.toml`, grab the officially signed `WinDivert64.sys` from [WinDivert 2.2.2](https://github.com/basil00/WinDivert/releases/tag/v2.2.2), and put them in the same folder. Run as Administrator.
+* **Required**: Download the officially signed **`WinDivert64.sys`** from [WinDivert 2.2.2](https://github.com/basil00/WinDivert/releases/tag/v2.2.2) and place it in the same folder as `bbr3-gui.exe` (used by both WinDivert mode and the MinimalWFP local capture path in Hybrid XDP mode).
+* **Optional (for XDP mode)**: Install Microsoft's official [XDP for Windows (`xdp.sys`)](https://github.com/microsoft/xdp-for-windows/releases). If you skip this, `Auto` mode falls back to WinDivert automatically.
 
-### 2. Start it & add IPs on the fly
+### 3. Launch the GUI
+Double-click **`bbr3-gui.exe`**:
+1. Approve the one-time UAC prompt on first launch — the GUI will install and start the background Windows Service for you.
+2. Click **● Auto TCP BBRv3: ON** on the Overview page, and outbound high-latency WAN TCP connections will start using BBRv3 immediately.
 
-Start with an empty allowlist to check that it starts, stops, and reports metrics (`Ctrl+C` triggers a drain):
+---
 
-```powershell
-Copy-Item .\config.example.toml .\config.toml
-.\bbr3-edge-relay.exe run --config .\config.toml
-```
+## Using the GUI
 
-Open another PowerShell window and add your target IPs (the addresses below are examples):
+`bbr3-gui.exe` is a native Win32 + Direct2D app (no Electron or embedded browser). It uses roughly 20–30 MB of RAM in the foreground and drops its render buffers to hibernate when minimized to the system tray.
 
-```powershell
-.\bbr3-edge-relay.exe status --config .\config.toml
-.\bbr3-edge-relay.exe add-ip 192.0.2.20 --config .\config.toml
-.\bbr3-edge-relay.exe add-ip 2001:db8::20 --config .\config.toml
-Invoke-RestMethod http://127.0.0.1:9090/metrics | ConvertTo-Json -Depth 5
-.\bbr3-edge-relay.exe remove-ip 192.0.2.20 --config .\config.toml
-```
+* **Single instance & auto-managed service**: Launching the exe again brings back the existing window instead of spawning duplicates. On startup, it automatically starts the background service (or applies a staged service upgrade).
+* **One-click backend switching (`Auto` / `XDP` / `WinDivert`)**: Switch engines right from the Overview header; the Service Info card shows which data plane is actually active (e.g. `BBRv3 (HybridGenericXDP+MinimalWFP)` or `BBRv3 (WinDivert)`).
+* **Full-Auto mode & custom acceleration rules**:
+  * **Auto TCP BBRv3**: Automatically accelerates public WAN unicast TCP while skipping loopback (`127.0.0.1`), LAN (RFC1918), and reserved ranges, with a live `AUTO` throughput row in Overview.
+  * **+ Add Rule**: Opens a dialog where you can add custom **IP / CIDR / Domain** targets, port or port ranges (`443`, `8000-8100`, `*`), direction, and per-rule RTT thresholds (explicit rules take priority over `AUTO`).
+* **Clickable Active Flows list**: Click the **Active Flows (`View ↗`)** KPI card on the Overview page to open a popup listing every connection currently running on BBRv3 — `Remote IP:Port`, `Local IP:Port`, matched rule (`AUTO` or `#id`), BBRv3 state, RTT, TX/RX rate, and CWND.
+* **Live settings & diagnostics export**:
+  * **Settings**: Pick a preset profile (Power Saver / Balanced / High Performance / Extreme) or click any parameter to edit it and hit **Apply**.
+    > **Tip**: By default, `gate_mode = "rtt_gated"` with `rtt_gate_ms = 50` only takes over connections above 50 ms RTT so nearby local links stay untouched. If you want to force even low-latency connections through BBRv3 while testing, switch `gate_mode` to `direct` and click **Apply** — it hot-reloads without restarting the service.
+  * **Logs → Export Diagnostics**: Opens a Save dialog to export a JSON bundle with service status, metrics, and recent logs (tokens automatically redacted) for bug reports.
 
-* `target_ips` hot-reloads every second. Changes to other parameters require a restart. The CLI takes a file lock, writes a temporary file, and atomically replaces the config.
-* If some workers fail to open their handles during a live `add-ip`, those port ranges fall back to native Windows TCP while the workers retry in the background.
+---
 
-## GUI / CLI / Windows Service
+## How It Works Under the Hood
 
-Double-click `bbr3-edge-relay.exe` or pass `--gui` to open the native UI (on Win11 24H2 / Server 2025, the embedded manifest keeps an extra console window from popping up).
-
-```powershell
-# Probe NIC and backend capabilities
-.\bbr3-edge-relay.exe probe --json | ConvertFrom-Json
-.\bbr3-edge-relay.exe probe --check-xdp --json | ConvertFrom-Json
-
-# Install as a Windows service (assuming C:\BBR3)
-& C:\BBR3\bbr3-edge-relay.exe service install --config C:\BBR3\config.toml --json
-& C:\BBR3\bbr3-edge-relay.exe service start --json
-& C:\BBR3\bbr3-edge-relay.exe service stop --json
-& C:\BBR3\bbr3-edge-relay.exe service uninstall --json
-```
-
-If you write PowerShell scripts, load [scripts/Bbr3Relay.psm1](scripts/Bbr3Relay.psm1). It just wraps the JSON CLI output as objects:
-
-```powershell
-Import-Module .\scripts\Bbr3Relay.psm1
-$exe = 'C:\BBR3\bbr3-edge-relay.exe'
-Get-Bbr3NicCapability -ExePath $exe
-Get-Bbr3Metrics -ExePath $exe -Endpoint 127.0.0.1:9090
-```
-
-## Packet flow
+### Packet Flow
 
 ```mermaid
 flowchart TD
-    A["Local application starts a TCP connection"] --> W{"WFP remote IP match?"}
-    W -->|No| N["Native Windows TCP"]
-    W -->|Yes| S{"Eligible new SYN?"}
-    S -->|No| P["Reinject in the original direction"]
-    S -->|Yes| G["Hold original SYN and probe from a separate source port"]
-    G -->|Low RTT, refusal, or timeout| P
-    G -->|RTT above threshold| L["Local TCP endpoint"]
-    L <-->|Byte stream and backpressure| B["WAN TCP sender with BBRv3"]
-    B <-->|IPv4 或 IPv6 TCP| R["Original remote service"]
-    B --> M["127.0.0.1 metrics"]
+    A["Local app sends outbound TCP SYN"] --> B{"Matches a rule or Auto WAN?"}
+    B -->|No| N["Native Windows TCP"]
+    B -->|Yes| P["Hold original SYN and send a probe SYN from reserved port pool"]
+    P -->|RTT below threshold / refused / timeout| R["RST probe and release original SYN to Windows TCP"]
+    P -->|RTT above threshold or direct mode| L["User-mode local TCP endpoint answers app"]
+    L <-->|Backpressured byte stream| W["WAN TCP sender (Google BBRv3 + microsecond Pacer)"]
+    W <-->|IPv4 / IPv6 TCP| S["Remote server (no changes required)"]
 ```
 
-* **Filtering and bypass**: Each worker opens a separate `NETWORK` handle for each target IP and gets a non-overlapping local port range. UDP, loopback, inbound connections, packets with IPv6 extension headers, and SYNs with TFO / MPTCP / TCP-AO / MD5 options are all reinjected in their original direction. IPv6 addresses with a scope ID are excluded, along with `::1`, link-local, and IPv4-mapped addresses.
-* **Handshake probe**: The relay holds the outbound SYN and sends a probe SYN from another local port. It uses QPC to measure the time from sending the SYN to receiving the SYN-ACK:
-  * **RTT ≤ 50 ms (default)**: Reset the probe connection and hand the original SYN back to the native Windows stack. This adds one probe RTT to the initial handshake on low-latency connections. A refused probe or a timeout also releases the original SYN.
-  * **RTT > 50 ms (default)**: Reuse the WAN connection that just completed its handshake. On the local side, the built-in user-mode TCP stack answers the original SYN using the remote IP and bridges the two sides with a byte stream that applies backpressure.
-* **Split TCP behavior**: Once taken over, the two TCP connections manage their own sequence numbers, windows, SACK, FIN/RST, and `TIME_WAIT`. The port is released after `TIME_WAIT` ends. BBRv3 only controls **upload** traffic from this machine to the WAN. Download speed still depends on the peer.
-* **Cleanup and timeouts**: After `remove-ip`, existing connections keep running until they finish. A normal shutdown releases SYNs still being probed and resets connections the relay took over. A flow is reclaimed after 30 minutes without packets. On the WAN side, unacknowledged data hits the user timeout and disconnects after 120 seconds.
+1. **Transparent local Split-TCP + handshake RTT gate**
+   When an app opens a new outbound TCP connection (`SYN`), the relay holds that `SYN` briefly and sends a probe `SYN` from a reserved source port block (default `40960..49151`), measuring the real handshake RTT with QPC:
+   * **Low RTT (default ≤ 50 ms)**: The destination is already close, so the relay resets the probe and hands the original `SYN` back to Windows native TCP.
+   * **High RTT (> 50 ms, or `direct` mode)**: The relay keeps that already-established WAN connection, answers the local app via its built-in user-mode TCP stack, and bridges the two sides with a backpressured byte stream. Outbound WAN packets are scheduled by our Rust port of Google's `bbr-v3-2026-09-16-01` (commit `6748597`) state machine (Startup / Drain / 4-phase ProbeBW / ProbeRTT) and a waitable-timer + adaptive-spin pacer.
+2. **Hybrid XDP vs. WinDivert**
+   * **WinDivert**: Both directions go through Windows WFP filtering. Maximum compatibility — drop in `WinDivert64.sys` and go.
+   * **Hybrid XDP (`HybridGenericXDP / HybridNativeXDP + MinimalWFP`)**: Uses minimal WFP only to catch local host-originated packets, while external NIC RX/TX runs directly at L2 through Microsoft **AF_XDP (`XSK` + `UMEM` + multi-queue `XSKMAP`)**, cutting out kernel stack copies. Standalone dual-NIC XDP Gateway mode (L2 bridge / L3 router) is also implemented — see [docs/data-plane.md](docs/data-plane.md).
+3. **An honest note on upload vs. download**
+   TCP congestion control is driven by the **sender**. Running BBRv3 locally improves **outbound traffic from this Windows machine** (uploads, or server responses sent to external clients) over high-latency/lossy links. Pure download speed from a remote server still depends on whatever congestion controller that remote server uses.
 
-## BBRv3 controller and memory budget
+---
 
-The controller follows the C implementation of Google's `bbr-v3-2026-09-16-01` (commit `6748597`), via `vendor/bbr` and `src/engine/bbrv3.rs`. The data plane uses `tcpip` for its ACK/SACK scoreboard, RACK/TLP, and PRR.
+## Building from Source & CLI / Service Usage
 
-* **Gains and state machine**: Startup pacing gain is `710/256` and Drain is `0.5`. ProbeBW has four phases: `DOWN` (`232/256`), `CRUISE` (`1`), `REFILL` (`1`), and `UP` (`1.25`). The RTprop window is 10 seconds. ProbeRTT checks every 5 seconds and stays at `0.5 BDP` (at least 4 packets) for at least 200 ms and one round.
-* **Loss and ECN**: Follows the upstream 8-bit fixed-point 2% loss threshold. Telemetry calculates `loss_rate` separately with a `1/16` EMA that doesn't affect controller decisions. This upstream version removed the separate ECN path, so split TCP disables ECN negotiation and `ecn_alpha` always returns `null`.
-* **Pacing**: Each worker schedules sends using a Windows waitable timer and a queue event, with adaptive spinning near the deadline (capped at 40 µs by default).
-* **Metrics (`GET http://127.0.0.1:9090/metrics`)**: JSON backed by lock-free atomic reads. Fields include `btl_bw_bps`, `rtprop_us`, `handshake_rtt_us`, `pacing_rate_bps`, `throughput_bps` (250 ms window, drops to `0` after a second without a new sample), `acked_payload_bytes`, `loss_rate`, `bbr_state`, `probe_bw_phase`, `cwnd_packets`, and `inflight_hi_packets`.
-* **Buffer limits**: Defaults are `buffer_limit_mib=256`, `max_flows=64`, and `per_flow_limit_mib=128`. The packet arena has its own `io_limit_mib`. Estimate one-way BDP with `bandwidth (bps) × RTT (s) ÷ 8`. A single flow at 2.5 Gbps and 100 ms needs about 31.25 MB, so raise `per_flow_limit_mib` on high-bandwidth, high-latency paths.
+Requirements: **Stable Rust (Edition 2024, tested with `1.100.0`)**, **VS C++ Build Tools**, and the **Windows SDK**. From an **x64 Native Tools Command Prompt** or PowerShell:
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+
+# Build and package release binaries into release-assets\
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-ReleasePackage.ps1
+
+# Run workspace unit and integration tests
+cargo test -p bbr3-ipc -p bbr3-edge-relay -p bbr3-helper -p bbr3-gui -p bbr3-setup --all-targets --target x86_64-pc-windows-msvc
+```
+
+For headless Windows Server Core deployments or scripted administration:
+
+```powershell
+# Install as an AutoStart Windows Service (add --headless on Server Core to omit GUI)
+.\bbr3-setup.exe install --target-dir C:\BBR3
+
+# Probe NIC and XDP / WinDivert capabilities
+.\bbr3-edge-relay.exe probe --check-xdp --json | ConvertFrom-Json
+
+# Inspect live status and JSON metrics
+.\bbr3-edge-relay.exe status --config C:\BBR3\config.toml
+Invoke-RestMethod http://127.0.0.1:9090/metrics | ConvertTo-Json -Depth 5
+
+# Control the Windows Service directly
+.\bbr3-edge-relay.exe service start --json
+.\bbr3-edge-relay.exe service stop --json
+```
+
+Additional documentation:
+* Data plane & XDP architecture: [docs/data-plane.md](docs/data-plane.md)
+* Full configuration reference: [docs/configuration-reference.md](docs/configuration-reference.md)
+* Local Named Pipe IPC protocol & security boundary: [docs/ipc-protocol.md](docs/ipc-protocol.md)
+* PowerShell wrapper module: [scripts/Bbr3Relay.psm1](scripts/Bbr3Relay.psm1)

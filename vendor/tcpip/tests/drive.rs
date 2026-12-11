@@ -9,7 +9,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tcpip::drive::{Read, Write};
-use tcpip::{Clock, Instant, Interface, ListenOptions, Local, Port, Received, Route, Stack, TcpOptions, Transmit};
+use tcpip::{
+    Clock, Instant, Interface, ListenOptions, Local, Port, Received, Route, Stack, TcpOptions,
+    Transmit,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -48,10 +51,15 @@ impl Order {
         }
         let total = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
         let tcp = &packet[header..total];
-        let ports = (u16::from_be_bytes([tcp[0], tcp[1]]), u16::from_be_bytes([tcp[2], tcp[3]]));
+        let ports = (
+            u16::from_be_bytes([tcp[0], tcp[1]]),
+            u16::from_be_bytes([tcp[2], tcp[3]]),
+        );
         let seq = u32::from_be_bytes([tcp[4], tcp[5], tcp[6], tcp[7]]);
         // The sequence space a segment takes: its data, and one for each of SYN and FIN.
-        let len = tcp.len() - usize::from(tcp[12] >> 4) * 4 + usize::from(tcp[13] & 0x02 != 0) + usize::from(tcp[13] & 0x01 != 0);
+        let len = tcp.len() - usize::from(tcp[12] >> 4) * 4
+            + usize::from(tcp[13] & 0x02 != 0)
+            + usize::from(tcp[13] & 0x01 != 0);
         if len == 0 {
             return;
         }
@@ -74,13 +82,21 @@ impl Order {
 }
 
 impl Read for FromChannel {
-    fn poll_read(&mut self, cx: &mut Context<'_>, port: &Port, clock: &Clock) -> Poll<io::Result<usize>> {
+    fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        port: &Port,
+        clock: &Clock,
+    ) -> Poll<io::Result<usize>> {
         let mut packets = Vec::new();
         match self.0.poll_recv_many(cx, &mut packets, 64) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(0) => Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
             Poll::Ready(count) => {
-                port.input(clock.now(), packets.iter().map(|packet| Received::borrowed(packet)));
+                port.input(
+                    clock.now(),
+                    packets.iter().map(|packet| Received::borrowed(packet)),
+                );
                 Poll::Ready(Ok(count))
             }
         }
@@ -95,7 +111,10 @@ impl Write for ToChannel {
     fn write(&mut self, packets: &[Transmit<'_>]) -> io::Result<()> {
         for packet in packets {
             self.sent += 1;
-            if self.lose.is_some_and(|every| self.sent.is_multiple_of(every)) {
+            if self
+                .lose
+                .is_some_and(|every| self.sent.is_multiple_of(every))
+            {
                 continue;
             }
             let mut bytes = packet.head.to_vec();
@@ -105,7 +124,9 @@ impl Write for ToChannel {
             if let Some((order, from)) = &self.order {
                 order.see(*from, &bytes);
             }
-            self.channel.send(bytes).map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+            self.channel
+                .send(bytes)
+                .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
         }
         Ok(())
     }
@@ -114,10 +135,16 @@ impl Write for ToChannel {
 /// A stack on the machine's clock with the address `10.9.0.<host>/24`.
 fn host(host: u8) -> (Stack, Interface) {
     let clock = Clock::real();
-    let stack = Stack::builder([host; 32]).clock(clock.clone()).build(clock.now());
+    let stack = Stack::builder([host; 32])
+        .clock(clock.clone())
+        .build(clock.now());
     let interface = stack.add_interface(Interface::ip()).unwrap();
-    interface.add_address(format!("10.9.0.{host}/24").parse().unwrap()).unwrap();
-    stack.add_route("0.0.0.0/0".parse().unwrap(), Route::through(&interface)).unwrap();
+    interface
+        .add_address(format!("10.9.0.{host}/24").parse().unwrap())
+        .unwrap();
+    stack
+        .add_route("0.0.0.0/0".parse().unwrap(), Route::through(&interface))
+        .unwrap();
     (stack, interface)
 }
 
@@ -128,8 +155,26 @@ fn pair(lose: Option<u64>) -> (Stack, Stack) {
     let (server, server_interface) = host(2);
     let (up, up_out) = unbounded_channel();
     let (down, down_out) = unbounded_channel();
-    tokio::spawn(tcpip::drive(client_interface.port(0), FromChannel(down_out), ToChannel { channel: up, lose, sent: 0, order: None }));
-    tokio::spawn(tcpip::drive(server_interface.port(0), FromChannel(up_out), ToChannel { channel: down, lose, sent: 0, order: None }));
+    tokio::spawn(tcpip::drive(
+        client_interface.port(0),
+        FromChannel(down_out),
+        ToChannel {
+            channel: up,
+            lose,
+            sent: 0,
+            order: None,
+        },
+    ));
+    tokio::spawn(tcpip::drive(
+        server_interface.port(0),
+        FromChannel(up_out),
+        ToChannel {
+            channel: down,
+            lose,
+            sent: 0,
+            order: None,
+        },
+    ));
     (client, server)
 }
 
@@ -143,9 +188,17 @@ fn pair_with_writers() -> (Stack, Stack, Arc<Order>) {
     let (up, up_out) = unbounded_channel();
     let (down, down_out) = unbounded_channel();
     let order = Arc::new(Order::default());
-    let ends = [(client_interface, down_out, up), (server_interface, up_out, down)];
+    let ends = [
+        (client_interface, down_out, up),
+        (server_interface, up_out, down),
+    ];
     for (side, (interface, from, to)) in ends.into_iter().enumerate() {
-        let end = |number: usize| ToChannel { channel: to.clone(), lose: None, sent: 0, order: Some((order.clone(), side * 4 + number)) };
+        let end = |number: usize| ToChannel {
+            channel: to.clone(),
+            lose: None,
+            sent: 0,
+            order: Some((order.clone(), side * 4 + number)),
+        };
         for number in 1..4 {
             tokio::spawn(tcpip::output(interface.port(0), end(number)));
         }
@@ -155,13 +208,17 @@ fn pair_with_writers() -> (Stack, Stack, Arc<Order>) {
 }
 
 fn pattern(seed: u8, len: usize) -> Vec<u8> {
-    (0..len).map(|index| (index as u32).wrapping_mul(2_654_435_761).to_be_bytes()[1] ^ seed).collect()
+    (0..len)
+        .map(|index| (index as u32).wrapping_mul(2_654_435_761).to_be_bytes()[1] ^ seed)
+        .collect()
 }
 
 /// Starts a server that reads what a client writes and writes it back. It listens by the time
 /// the call returns.
 fn echo(server: &Stack) {
-    let listener = server.tcp_listen(Local::Port(7), ListenOptions::default()).unwrap();
+    let listener = server
+        .tcp_listen(Local::Port(7), ListenOptions::default())
+        .unwrap();
     tokio::spawn(async move {
         loop {
             let mut stream = listener.accept().await?.accept().await?;
@@ -185,7 +242,10 @@ fn echo(server: &Stack) {
 async fn streams_read_and_write_as_tokio_expects() {
     let (client, server) = pair(None);
     echo(&server);
-    let stream = client.tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default()).await.unwrap();
+    let stream = client
+        .tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default())
+        .await
+        .unwrap();
     let (mut read, mut write) = stream.into_split();
     let sent = pattern(3, 4 << 20);
     let writing = {
@@ -196,12 +256,26 @@ async fn streams_read_and_write_as_tokio_expects() {
         })
     };
     let mut received = Vec::new();
-    tokio::time::timeout(Duration::from_secs(60), read.read_to_end(&mut received)).await.expect("the echo comes back in time").unwrap();
+    tokio::time::timeout(Duration::from_secs(60), read.read_to_end(&mut received))
+        .await
+        .expect("the echo comes back in time")
+        .unwrap();
     writing.await.unwrap().unwrap();
-    assert!(received == sent, "{} of {} bytes came back", received.len(), sent.len());
+    assert!(
+        received == sent,
+        "{} of {} bytes came back",
+        received.len(),
+        sent.len()
+    );
     let info = read.stream().info();
     let dropped = |stack: &Stack| stack.stats().drops().collect::<Vec<_>>();
-    assert_eq!((info.bytes_sent, info.bytes_received), (4 << 20, 4 << 20), "the client dropped {:?}, the server {:?}", dropped(&client), dropped(&server));
+    assert_eq!(
+        (info.bytes_sent, info.bytes_received),
+        (4 << 20, 4 << 20),
+        "the client dropped {:?}, the server {:?}",
+        dropped(&client),
+        dropped(&server)
+    );
     // Nothing is lost between two channels. On a machine that is busy, the task of the
     // other end may be late by more than a probe or even a timeout waits, and what it had
     // not acknowledged by then goes again: a small part of the whole at most.
@@ -216,7 +290,10 @@ async fn many_streams_at_once() {
     for index in 0..200u32 {
         let client = client.clone();
         tasks.push(tokio::spawn(async move {
-            let mut stream = client.tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default()).await.unwrap();
+            let mut stream = client
+                .tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default())
+                .await
+                .unwrap();
             let sent = pattern(index as u8, 20_000 + index as usize * 37);
             stream.write_all(&sent).await.unwrap();
             stream.shutdown().await.unwrap();
@@ -226,7 +303,10 @@ async fn many_streams_at_once() {
         }));
     }
     for task in tasks {
-        tokio::time::timeout(Duration::from_secs(60), task).await.expect("every stream finishes in time").unwrap();
+        tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .expect("every stream finishes in time")
+            .unwrap();
     }
 }
 
@@ -238,7 +318,10 @@ async fn several_tasks_write_the_packets_of_a_port_in_order() {
     for index in 0..100u32 {
         let client = client.clone();
         tasks.push(tokio::spawn(async move {
-            let stream = client.tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default()).await.unwrap();
+            let stream = client
+                .tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default())
+                .await
+                .unwrap();
             let (mut read, mut write) = stream.into_split();
             let sent = pattern(index as u8, 300_000 + index as usize * 37);
             let writing = {
@@ -255,16 +338,30 @@ async fn several_tasks_write_the_packets_of_a_port_in_order() {
         }));
     }
     for task in tasks {
-        tokio::time::timeout(Duration::from_secs(120), task).await.expect("every stream finishes in time").unwrap();
+        tokio::time::timeout(Duration::from_secs(120), task)
+            .await
+            .expect("every stream finishes in time")
+            .unwrap();
     }
     // Both directions of a hundred connections were seen, and no segment of any of them
     // reached its channel before one that the connection had sent earlier.
     assert_eq!(order.ends.lock().unwrap().len(), 200);
-    assert_eq!(order.gaps.load(Ordering::Relaxed), 0, "segments left in another order than their connections sent them in");
+    assert_eq!(
+        order.gaps.load(Ordering::Relaxed),
+        0,
+        "segments left in another order than their connections sent them in"
+    );
     // The packets did go through several tasks on each side.
-    let carried: Vec<u64> = order.carried.iter().map(|count| count.load(Ordering::Relaxed)).collect();
+    let carried: Vec<u64> = order
+        .carried
+        .iter()
+        .map(|count| count.load(Ordering::Relaxed))
+        .collect();
     for side in carried.chunks(4) {
-        assert!(side.iter().filter(|count| **count > 0).count() > 1, "{carried:?}");
+        assert!(
+            side.iter().filter(|count| **count > 0).count() > 1,
+            "{carried:?}"
+        );
     }
 }
 
@@ -274,7 +371,10 @@ async fn timers_run_on_real_time() {
     // connection runs out, which the driving task sleeps for.
     let (client, server) = pair(Some(20));
     echo(&server);
-    let mut stream = client.tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default()).await.unwrap();
+    let mut stream = client
+        .tcp_connect(None, "10.9.0.2:7".parse().unwrap(), TcpOptions::default())
+        .await
+        .unwrap();
     let sent = pattern(9, 200_000);
     let (mut read, mut write) = tokio::io::split(&mut stream);
     let writing = async {
@@ -283,7 +383,11 @@ async fn timers_run_on_real_time() {
     };
     let mut received = Vec::new();
     let reading = read.read_to_end(&mut received);
-    let (wrote, got) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(writing, reading) }).await.expect("the echo comes back in time");
+    let (wrote, got) = tokio::time::timeout(Duration::from_secs(120), async {
+        tokio::join!(writing, reading)
+    })
+    .await
+    .expect("the echo comes back in time");
     wrote.unwrap();
     got.unwrap();
     assert!(received == sent);
@@ -296,23 +400,43 @@ async fn a_timer_set_by_a_socket_call_wakes_the_driving_task() {
     // The peer never answers: only the retransmission timer, set by the call that opens the
     // connection, can end it. The task that drives the port has nothing else to wake it.
     let clock = Clock::real();
-    let stack = Stack::builder([3; 32]).clock(clock.clone()).build(clock.now());
+    let stack = Stack::builder([3; 32])
+        .clock(clock.clone())
+        .build(clock.now());
     let interface = stack.add_interface(Interface::ip()).unwrap();
-    interface.add_address("10.9.0.1/24".parse().unwrap()).unwrap();
+    interface
+        .add_address("10.9.0.1/24".parse().unwrap())
+        .unwrap();
     let (nowhere, mut swallowed) = unbounded_channel();
     let (_never, nothing) = unbounded_channel();
-    tokio::spawn(tcpip::drive(interface.port(0), FromChannel(nothing), ToChannel { channel: nowhere, lose: None, sent: 0, order: None }));
+    tokio::spawn(tcpip::drive(
+        interface.port(0),
+        FromChannel(nothing),
+        ToChannel {
+            channel: nowhere,
+            lose: None,
+            sent: 0,
+            order: None,
+        },
+    ));
     // Let the driving task go to sleep with no timer to wait for.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let started = std::time::Instant::now();
-    let connecting = tokio::spawn(stack.tcp_connect(None, "10.9.0.2:9".parse().unwrap(), TcpOptions::default()));
+    let connecting =
+        tokio::spawn(stack.tcp_connect(None, "10.9.0.2:9".parse().unwrap(), TcpOptions::default()));
     // The SYN, and after a second the SYN again.
     for _ in 0..2 {
-        let syn = tokio::time::timeout(Duration::from_secs(5), swallowed.recv()).await.expect("a SYN in time").unwrap();
+        let syn = tokio::time::timeout(Duration::from_secs(5), swallowed.recv())
+            .await
+            .expect("a SYN in time")
+            .unwrap();
         assert_eq!(syn[9], 6);
     }
     let waited = started.elapsed();
-    assert!(waited >= Duration::from_millis(990) && waited < Duration::from_secs(3), "{waited:?}");
+    assert!(
+        waited >= Duration::from_millis(990) && waited < Duration::from_secs(3),
+        "{waited:?}"
+    );
     connecting.abort();
     let _ = Instant::ZERO;
 }
@@ -322,13 +446,22 @@ async fn the_tasks_of_a_port_end_once_its_interface_is_removed() {
     let (_stack, interface) = host(1);
     let (to, _swallowed) = unbounded_channel();
     let (_never, nothing) = unbounded_channel();
-    let end = || ToChannel { channel: to.clone(), lose: None, sent: 0, order: None };
+    let end = || ToChannel {
+        channel: to.clone(),
+        lose: None,
+        sent: 0,
+        order: None,
+    };
     let driving = tokio::spawn(tcpip::drive(interface.port(0), FromChannel(nothing), end()));
     let writing = tokio::spawn(tcpip::output(interface.port(0), end()));
     // Both wait for something to do, with nothing to wake them but the removal.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!driving.is_finished() && !writing.is_finished());
     interface.remove().unwrap();
-    let ended = tokio::time::timeout(Duration::from_secs(5), async { (driving.await, writing.await) }).await.expect("both end in time");
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        (driving.await, writing.await)
+    })
+    .await
+    .expect("both end in time");
     assert!(matches!(ended, (Ok(Ok(())), Ok(Ok(())))), "{ended:?}");
 }

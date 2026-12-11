@@ -101,10 +101,20 @@ impl Message {
                     (len, code) if len >= 12 => (Version::V3, decode(code)),
                     _ => return Err(Error::Truncated),
                 };
-                Message::Query { version, max_response: Duration::from_millis(u64::from(tenths) * 100), group }
+                Message::Query {
+                    version,
+                    max_response: Duration::from_millis(u64::from(tenths) * 100),
+                    group,
+                }
             }
-            0x12 => Message::Report { version: Version::V1, group },
-            0x16 => Message::Report { version: Version::V2, group },
+            0x12 => Message::Report {
+                version: Version::V1,
+                group,
+            },
+            0x16 => Message::Report {
+                version: Version::V2,
+                group,
+            },
             0x17 => Message::Leave { group },
             0x22 => {
                 let count = usize::from(get16(message, 6));
@@ -112,11 +122,21 @@ impl Message {
                 let mut rest = &message[8..];
                 for _ in 0..count {
                     need(rest, 8)?;
-                    let (auxiliary, sources) = (usize::from(rest[1]) * 4, usize::from(get16(rest, 2)));
+                    let (auxiliary, sources) =
+                        (usize::from(rest[1]) * 4, usize::from(get16(rest, 2)));
                     let len = 8 + sources * 4 + auxiliary;
                     need(rest, len)?;
-                    let sources = rest[8..8 + sources * 4].as_chunks::<4>().0.iter().map(|source| get_v4(source, 0)).collect();
-                    records.push(Record { kind: rest[0], group: get_v4(rest, 4), sources });
+                    let sources = rest[8..8 + sources * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|source| get_v4(source, 0))
+                        .collect();
+                    records.push(Record {
+                        kind: rest[0],
+                        group: get_v4(rest, 4),
+                        sources,
+                    });
                     rest = &rest[len..];
                 }
                 Message::Report3 { records }
@@ -130,16 +150,30 @@ impl Message {
     pub fn emit(&self, out: &mut Vec<u8>) {
         let start = out.len();
         match self {
-            Message::Query { version, max_response, group } => {
+            Message::Query {
+                version,
+                max_response,
+                group,
+            } => {
                 let tenths = (max_response.as_millis() / 100).min(127) as u8;
-                out.extend_from_slice(&[0x11, if *version == Version::V1 { 0 } else { tenths }, 0, 0]);
+                out.extend_from_slice(&[
+                    0x11,
+                    if *version == Version::V1 { 0 } else { tenths },
+                    0,
+                    0,
+                ]);
                 out.extend_from_slice(&group.octets());
                 if *version == Version::V3 {
                     out.extend_from_slice(&[2, 125, 0, 0]);
                 }
             }
             Message::Report { version, group } => {
-                out.extend_from_slice(&[if *version == Version::V1 { 0x12 } else { 0x16 }, 0, 0, 0]);
+                out.extend_from_slice(&[
+                    if *version == Version::V1 { 0x12 } else { 0x16 },
+                    0,
+                    0,
+                    0,
+                ]);
                 out.extend_from_slice(&group.octets());
             }
             Message::Leave { group } => {
@@ -174,7 +208,13 @@ mod tests {
     fn a_captured_report_reads_field_by_field() {
         let bytes = [0x16, 0x00, 0x09, 0x04, 0xe0, 0x00, 0x00, 0xfb];
         let message = Message::parse(&bytes).unwrap().unwrap();
-        assert_eq!(message, Message::Report { version: Version::V2, group: Ipv4Addr::new(224, 0, 0, 251) });
+        assert_eq!(
+            message,
+            Message::Report {
+                version: Version::V2,
+                group: Ipv4Addr::new(224, 0, 0, 251)
+            }
+        );
         let mut out = Vec::new();
         message.emit(&mut out);
         assert_eq!(out, bytes);
@@ -194,20 +234,55 @@ mod tests {
     #[test]
     fn queries_tell_their_version_by_their_length() {
         let general = |bytes: Vec<u8>| Message::parse(&checked(bytes)).unwrap().unwrap();
-        assert_eq!(general(vec![0x11, 0, 0, 0, 0, 0, 0, 0]), Message::Query { version: Version::V1, max_response: Duration::from_secs(10), group: Ipv4Addr::UNSPECIFIED });
-        assert_eq!(general(vec![0x11, 25, 0, 0, 224, 1, 2, 3]), Message::Query { version: Version::V2, max_response: Duration::from_millis(2500), group: Ipv4Addr::new(224, 1, 2, 3) });
+        assert_eq!(
+            general(vec![0x11, 0, 0, 0, 0, 0, 0, 0]),
+            Message::Query {
+                version: Version::V1,
+                max_response: Duration::from_secs(10),
+                group: Ipv4Addr::UNSPECIFIED
+            }
+        );
+        assert_eq!(
+            general(vec![0x11, 25, 0, 0, 224, 1, 2, 3]),
+            Message::Query {
+                version: Version::V2,
+                max_response: Duration::from_millis(2500),
+                group: Ipv4Addr::new(224, 1, 2, 3)
+            }
+        );
         // Version 3 with a code above 127: mantissa 2, exponent 1, so (2 | 16) << 4 tenths.
-        assert_eq!(general(vec![0x11, 0x92, 0, 0, 0, 0, 0, 0, 2, 125, 0, 0]), Message::Query { version: Version::V3, max_response: Duration::from_millis(28_800), group: Ipv4Addr::UNSPECIFIED });
-        assert_eq!(Message::parse(&checked(vec![0x11, 5, 0, 0, 0, 0, 0, 0, 2, 125])), Err(Error::Truncated));
-        assert_eq!(Message::parse(&checked(vec![0x13, 5, 0, 0, 0, 0, 0, 0])), Ok(None));
+        assert_eq!(
+            general(vec![0x11, 0x92, 0, 0, 0, 0, 0, 0, 2, 125, 0, 0]),
+            Message::Query {
+                version: Version::V3,
+                max_response: Duration::from_millis(28_800),
+                group: Ipv4Addr::UNSPECIFIED
+            }
+        );
+        assert_eq!(
+            Message::parse(&checked(vec![0x11, 5, 0, 0, 0, 0, 0, 0, 2, 125])),
+            Err(Error::Truncated)
+        );
+        assert_eq!(
+            Message::parse(&checked(vec![0x13, 5, 0, 0, 0, 0, 0, 0])),
+            Ok(None)
+        );
     }
 
     #[test]
     fn a_version_3_report_lists_its_groups() {
         let message = Message::Report3 {
             records: vec![
-                Record { kind: CHANGE_TO_EXCLUDE, group: Ipv4Addr::new(239, 1, 1, 1), sources: vec![] },
-                Record { kind: MODE_IS_EXCLUDE, group: Ipv4Addr::new(239, 1, 1, 2), sources: vec![Ipv4Addr::new(10, 0, 0, 9)] },
+                Record {
+                    kind: CHANGE_TO_EXCLUDE,
+                    group: Ipv4Addr::new(239, 1, 1, 1),
+                    sources: vec![],
+                },
+                Record {
+                    kind: MODE_IS_EXCLUDE,
+                    group: Ipv4Addr::new(239, 1, 1, 2),
+                    sources: vec![Ipv4Addr::new(10, 0, 0, 9)],
+                },
             ],
         };
         let mut out = Vec::new();
@@ -218,19 +293,53 @@ mod tests {
         let cut = checked(out[..20].to_vec());
         assert_eq!(Message::parse(&cut), Err(Error::Truncated));
         // A record with auxiliary data, which a reader passes over.
-        let auxiliary = checked(vec![0x22, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 239, 0, 0, 1, 9, 9, 9, 9]);
-        assert_eq!(Message::parse(&auxiliary), Ok(Some(Message::Report3 { records: vec![Record { kind: 2, group: Ipv4Addr::new(239, 0, 0, 1), sources: vec![] }] })));
+        let auxiliary = checked(vec![
+            0x22, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 239, 0, 0, 1, 9, 9, 9, 9,
+        ]);
+        assert_eq!(
+            Message::parse(&auxiliary),
+            Ok(Some(Message::Report3 {
+                records: vec![Record {
+                    kind: 2,
+                    group: Ipv4Addr::new(239, 0, 0, 1),
+                    sources: vec![]
+                }]
+            }))
+        );
     }
 
     fn message() -> impl Strategy<Value = Message> {
         let group = any::<u32>().prop_map(Ipv4Addr::from);
-        let record = (1u8..=6, any::<u32>(), prop::collection::vec(any::<u32>(), 0..3))
-            .prop_map(|(kind, group, sources)| Record { kind, group: Ipv4Addr::from(group), sources: sources.into_iter().map(Ipv4Addr::from).collect() });
+        let record = (
+            1u8..=6,
+            any::<u32>(),
+            prop::collection::vec(any::<u32>(), 0..3),
+        )
+            .prop_map(|(kind, group, sources)| Record {
+                kind,
+                group: Ipv4Addr::from(group),
+                sources: sources.into_iter().map(Ipv4Addr::from).collect(),
+            });
         prop_oneof![
-            (1u64..=127, group.clone()).prop_map(|(tenths, group)| Message::Query { version: Version::V2, max_response: Duration::from_millis(tenths * 100), group }),
-            (1u64..=127, group.clone()).prop_map(|(tenths, group)| Message::Query { version: Version::V3, max_response: Duration::from_millis(tenths * 100), group }),
-            group.clone().prop_map(|group| Message::Query { version: Version::V1, max_response: Duration::from_secs(10), group }),
-            (any::<bool>(), group.clone()).prop_map(|(old, group)| Message::Report { version: if old { Version::V1 } else { Version::V2 }, group }),
+            (1u64..=127, group.clone()).prop_map(|(tenths, group)| Message::Query {
+                version: Version::V2,
+                max_response: Duration::from_millis(tenths * 100),
+                group
+            }),
+            (1u64..=127, group.clone()).prop_map(|(tenths, group)| Message::Query {
+                version: Version::V3,
+                max_response: Duration::from_millis(tenths * 100),
+                group
+            }),
+            group.clone().prop_map(|group| Message::Query {
+                version: Version::V1,
+                max_response: Duration::from_secs(10),
+                group
+            }),
+            (any::<bool>(), group.clone()).prop_map(|(old, group)| Message::Report {
+                version: if old { Version::V1 } else { Version::V2 },
+                group
+            }),
             group.prop_map(|group| Message::Leave { group }),
             prop::collection::vec(record, 0..4).prop_map(|records| Message::Report3 { records }),
         ]

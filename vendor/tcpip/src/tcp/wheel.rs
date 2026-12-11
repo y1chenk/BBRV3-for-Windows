@@ -34,8 +34,16 @@ pub(crate) struct Wheel<T> {
 impl<T> Wheel<T> {
     /// An empty wheel at the moment `now`.
     pub fn new(now: u64) -> Wheel<T> {
-        let levels = std::array::from_fn(|_| Level { slots: std::array::from_fn(|_| Vec::new()), occupied: 0 });
-        Wheel { now, levels, due: Vec::new(), len: 0 }
+        let levels = std::array::from_fn(|_| Level {
+            slots: std::array::from_fn(|_| Vec::new()),
+            occupied: 0,
+        });
+        Wheel {
+            now,
+            levels,
+            due: Vec::new(),
+            len: 0,
+        }
     }
 
     /// How many timers wait.
@@ -66,7 +74,9 @@ impl<T> Wheel<T> {
         // so which level it waits at.
         // A deadline that differs from now above the top level waits at the top level, in a
         // slot that the wheel reaches after it has gone round.
-        let level = (((63 - ((self.now ^ deadline) | (SLOTS as u64 - 1)).leading_zeros()) / BITS) as usize).min(LEVELS - 1);
+        let level = (((63 - ((self.now ^ deadline) | (SLOTS as u64 - 1)).leading_zeros()) / BITS)
+            as usize)
+            .min(LEVELS - 1);
         let slot = (deadline >> (BITS * level as u32)) as usize & (SLOTS - 1);
         self.levels[level].slots[slot].push((deadline, item));
         self.levels[level].occupied |= 1 << slot;
@@ -141,7 +151,11 @@ mod tests {
         wheel.insert(1300, 'c');
         wheel.insert(900, 'd');
         wheel.insert(1000 + 5 * 3_600_000, 'e');
-        assert_eq!((wheel.len(), wheel.next()), (5, Some(1000)), "one was due when it came");
+        assert_eq!(
+            (wheel.len(), wheel.next()),
+            (5, Some(1000)),
+            "one was due when it came"
+        );
         let mut fired = Vec::new();
         wheel.advance(1000, &mut fired);
         assert_eq!((fired.clone(), wheel.next()), (vec!['d'], Some(1001)));
@@ -157,7 +171,10 @@ mod tests {
         wheel.advance(1000 + 5 * 3_600_000 - 1, &mut fired);
         assert_eq!(fired.len(), 4);
         wheel.advance(1000 + 5 * 3_600_000, &mut fired);
-        assert_eq!((fired.last(), wheel.len(), wheel.next()), (Some(&'e'), 0, None));
+        assert_eq!(
+            (fired.last(), wheel.len(), wheel.next()),
+            (Some(&'e'), 0, None)
+        );
     }
 
     #[test]

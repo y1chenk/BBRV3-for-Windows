@@ -23,12 +23,13 @@ impl Default for AdaptiveWait {
     }
 }
 impl AdaptiveWait {
+    #[must_use]
     pub fn window(&self, ceiling: Duration) -> Duration {
         self.estimate.min(ceiling)
     }
     pub fn observe(&mut self, oversleep: Duration) {
         let sample = oversleep.min(Duration::from_micros(250));
-        self.estimate = sample.max(self.estimate - self.estimate / 8);
+        self.estimate = sample.max(self.estimate.saturating_sub(self.estimate / 8));
     }
     pub fn wait<T>(
         &mut self,
@@ -42,12 +43,12 @@ impl AdaptiveWait {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let spin = self.window(ceiling);
         if remaining > spin {
-            let wake_at = deadline - spin;
+            let wake_at = deadline.checked_sub(spin).unwrap_or(deadline);
             match input.recv_deadline(wake_at) {
                 Ok(value) => return Wake::Input(value),
                 Err(RecvTimeoutError::Disconnected) => return Wake::Closed,
                 Err(RecvTimeoutError::Timeout) => {
-                    self.observe(Instant::now().saturating_duration_since(wake_at))
+                    self.observe(Instant::now().saturating_duration_since(wake_at));
                 }
             }
         }
@@ -66,6 +67,7 @@ impl AdaptiveWait {
 
 /// Sleep in the channel wait until the final spin window. An earlier input
 /// can preempt both phases. Idle workers block with no periodic timer.
+#[must_use]
 pub fn wait_until<T>(input: &Receiver<T>, deadline: Option<Instant>, spin: Duration) -> Wake<T> {
     AdaptiveWait::default().wait(input, deadline, spin)
 }
@@ -78,12 +80,13 @@ pub struct DepartureClock {
 }
 
 impl DepartureClock {
+    #[must_use]
     pub fn deadline(&self, now: Instant) -> Instant {
         self.next.unwrap_or(now).max(now)
     }
     pub fn sent(&mut self, now: Instant, bytes: usize, bytes_per_second: std::num::NonZeroU64) {
         let nanos = (bytes as u128 * 1_000_000_000).div_ceil(u128::from(bytes_per_second.get()));
-        let interval = Duration::from_nanos(nanos.min(u128::from(u64::MAX)) as u64);
+        let interval = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
         self.next = self.deadline(now).checked_add(interval);
     }
 }

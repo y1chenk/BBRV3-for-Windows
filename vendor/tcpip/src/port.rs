@@ -37,14 +37,22 @@ pub struct Received<'a> {
 impl<'a> Received<'a> {
     /// A frame that is lent, with checksums nobody has checked.
     pub fn borrowed(data: &'a [u8]) -> Received<'a> {
-        Received { data: Data::Borrowed(data), checksum: Checksum::Unverified, gso: None }
+        Received {
+            data: Data::Borrowed(data),
+            checksum: Checksum::Unverified,
+            gso: None,
+        }
     }
 
     /// A frame that is handed over and keeps no more memory than its own bytes, with checksums
     /// nobody has checked.
     pub fn owned(bytes: Bytes) -> Received<'static> {
         let memory = bytes.len();
-        Received { data: Data::Owned { bytes, memory }, checksum: Checksum::Unverified, gso: None }
+        Received {
+            data: Data::Owned { bytes, memory },
+            checksum: Checksum::Unverified,
+            gso: None,
+        }
     }
 }
 
@@ -94,7 +102,11 @@ pub(crate) struct Queued {
 #[derive(Clone, Debug)]
 pub(crate) enum Owner {
     /// A connection, and where it lives.
-    Connection { flow: Arc<Flow>, shard: u32, id: ConnId },
+    Connection {
+        flow: Arc<Flow>,
+        shard: u32,
+        id: ConnId,
+    },
     /// A socket that sends datagrams.
     Socket(Arc<Budget>),
 }
@@ -132,7 +144,12 @@ pub(crate) struct Budget {
 impl Budget {
     /// A budget of `limit` bytes.
     pub fn new(limit: usize) -> Budget {
-        Budget { queued: AtomicU64::new(0), limit: limit as u64, waiting: AtomicBool::new(false), wakers: Mutex::new(Vec::new()) }
+        Budget {
+            queued: AtomicU64::new(0),
+            limit: limit as u64,
+            waiting: AtomicBool::new(false),
+            wakers: Mutex::new(Vec::new()),
+        }
     }
 
     /// How many bytes wait.
@@ -177,7 +194,8 @@ impl Budget {
     /// Wakes everyone who waits for room.
     pub fn wake(&self) {
         self.waiting.store(false, Ordering::Release);
-        let wakers = std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
+        let wakers =
+            std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
         for waker in wakers {
             waker.wake();
         }
@@ -209,7 +227,9 @@ pub(crate) fn lane(packet: &[u8], rest: &[Bytes]) -> usize {
             None if packet.len() == at => rest.first().and_then(|piece| piece.get(..4)),
             None => None,
         };
-        bytes.map_or(0, |bytes| u64::from(u32::from_be_bytes(bytes.try_into().expect("four bytes"))))
+        bytes.map_or(0, |bytes| {
+            u64::from(u32::from_be_bytes(bytes.try_into().expect("four bytes")))
+        })
     };
     let word = |at: usize| u64::from_be_bytes(packet[at..at + 8].try_into().expect("eight bytes"));
     let carries_ports = |protocol: u8| matches!(protocol, protocol::TCP | protocol::UDP);
@@ -217,16 +237,34 @@ pub(crate) fn lane(packet: &[u8], rest: &[Bytes]) -> usize {
         Some(4) if packet.len() >= 20 => {
             let whole = u16::from_be_bytes([packet[6], packet[7]]) & 0x3fff == 0;
             let header = usize::from(packet[0] & 0x0f) * 4;
-            (word(12), if whole && carries_ports(packet[9]) { ports(header) } else { 0 })
+            (
+                word(12),
+                if whole && carries_ports(packet[9]) {
+                    ports(header)
+                } else {
+                    0
+                },
+            )
         }
         Some(6) if packet.len() >= 40 => {
-            let addresses = word(8) ^ word(16).rotate_left(13) ^ word(24).rotate_left(29) ^ word(32).rotate_left(43);
-            (addresses, if carries_ports(packet[6]) { ports(40) } else { 0 })
+            let addresses = word(8)
+                ^ word(16).rotate_left(13)
+                ^ word(24).rotate_left(29)
+                ^ word(32).rotate_left(43);
+            (
+                addresses,
+                if carries_ports(packet[6]) {
+                    ports(40)
+                } else {
+                    0
+                },
+            )
         }
         // What is no IP packet, such as an ARP packet, keeps no order with anything else.
         _ => return 0,
     };
-    let mixed = (addresses ^ flow.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mixed =
+        (addresses ^ flow.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     (mixed >> (u64::BITS - LANES.trailing_zeros())) as usize
 }
 
@@ -296,20 +334,28 @@ impl PortState {
     /// port already. The packet comes back if the interface was removed.
     pub fn push(&self, lane: usize, packet: Queued) -> Result<Option<Waker>, Box<Queued>> {
         let bit = 1u64 << lane;
-        let mut state = self.lanes[lane].lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lanes[lane]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         // The flag is set before the lanes are emptied, each under its lock: a packet that
         // comes after a lane was emptied finds it set.
         if self.removed.load(Ordering::SeqCst) {
             return Err(Box::new(packet));
         }
-        state.queue.push_back((self.given.fetch_add(1, Ordering::Relaxed), packet));
+        state
+            .queue
+            .push_back((self.given.fetch_add(1, Ordering::Relaxed), packet));
         self.waiting.fetch_add(1, Ordering::AcqRel);
         // Whoever holds the lane looks at it again when it lets go.
         let news = !state.held && self.ready.fetch_or(bit, Ordering::SeqCst) & bit == 0;
         drop(state);
         // A task that looks at the port finds the packet, or wakes another when it stops
         // looking.
-        Ok(if news && self.looking.load(Ordering::SeqCst) == 0 { self.sleeper() } else { None })
+        Ok(if news && self.looking.load(Ordering::SeqCst) == 0 {
+            self.sleeper()
+        } else {
+            None
+        })
     }
 
     /// Whether the interface was removed.
@@ -370,7 +416,9 @@ impl PortState {
             if self.ready.fetch_and(!bit, Ordering::SeqCst) & bit == 0 {
                 continue;
             }
-            let mut state = self.lanes[lane].lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.lanes[lane]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             // The bit may be left from before another caller took the lane and emptied it.
             if state.held || state.queue.is_empty() {
                 continue;
@@ -390,7 +438,9 @@ impl PortState {
         while left != 0 {
             let lane = left.trailing_zeros() as usize;
             left &= left - 1;
-            let mut state = self.lanes[lane].lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.lanes[lane]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             state.held = false;
             if !state.queue.is_empty() {
                 self.ready.fetch_or(1u64 << lane, Ordering::SeqCst);
@@ -441,7 +491,11 @@ impl PortState {
             return Poll::Ready(());
         }
         let mut sleepers = self.sleepers.lock().unwrap_or_else(PoisonError::into_inner);
-        match sleepers.waiting.iter_mut().find(|(waiting, _)| *waiting == number) {
+        match sleepers
+            .waiting
+            .iter_mut()
+            .find(|(waiting, _)| *waiting == number)
+        {
             Some((_, waker)) if waker.will_wake(cx.waker()) => {}
             Some((_, waker)) => *waker = cx.waker().clone(),
             None => sleepers.waiting.push((number, cx.waker().clone())),
@@ -469,7 +523,11 @@ impl PortState {
 
     /// An emptied batch to fill.
     fn spare(&self) -> Vec<(u64, Queued)> {
-        self.spares.lock().unwrap_or_else(PoisonError::into_inner).pop().unwrap_or_else(|| Vec::with_capacity(BATCH))
+        self.spares
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(BATCH))
     }
 
     /// Keeps an emptied batch for the next one.
@@ -497,7 +555,10 @@ pub struct Outgoing {
 
 impl std::fmt::Debug for Outgoing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Outgoing").field("port", &self.port).field("packets", &self.batch.len()).finish_non_exhaustive()
+        f.debug_struct("Outgoing")
+            .field("port", &self.port)
+            .field("packets", &self.batch.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -519,7 +580,12 @@ impl Outgoing {
 
     /// Borrows each ordered packet directly from the output batch.
     pub fn iter_packets(&self) -> impl Iterator<Item = Transmit<'_>> {
-        self.in_order().map(|packet| Transmit { head: &packet.head, body: &packet.body, checksum: packet.checksum, gso: packet.gso })
+        self.in_order().map(|packet| Transmit {
+            head: &packet.head,
+            body: &packet.body,
+            checksum: packet.checksum,
+            gso: packet.gso,
+        })
     }
 
     fn in_order(&self) -> impl Iterator<Item = &Queued> {
@@ -560,7 +626,9 @@ fn let_go(inner: &Inner, packet: Queued) -> Option<(u32, ConnId)> {
             // The count changes before the flag is looked at, in one order with the
             // connection, which sets the flag before it looks at the count.
             let left = flow.queued.fetch_sub(len, Ordering::SeqCst) - len;
-            let resumes = flow.waiting.load(Ordering::SeqCst) && left <= flow.resume_at.load(Ordering::Acquire) && flow.waiting.swap(false, Ordering::AcqRel);
+            let resumes = flow.waiting.load(Ordering::SeqCst)
+                && left <= flow.resume_at.load(Ordering::Acquire)
+                && flow.waiting.swap(false, Ordering::AcqRel);
             resumes.then_some((shard, id))
         }
         // Whoever waits to send on the socket goes on.
@@ -724,13 +792,22 @@ pub struct Port {
 
 impl std::fmt::Debug for Port {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Port").field("interface", &self.interface).field("index", &self.index).field("waiting", &self.waiting()).finish()
+        f.debug_struct("Port")
+            .field("interface", &self.interface)
+            .field("index", &self.index)
+            .field("waiting", &self.waiting())
+            .finish()
     }
 }
 
 impl Port {
     pub(crate) fn new(stack: Stack, state: Arc<IfaceState>, interface: u32, index: usize) -> Port {
-        Port { stack, state, interface, index }
+        Port {
+            stack,
+            state,
+            interface,
+            index,
+        }
     }
 
     /// The stack the port belongs to.
@@ -817,14 +894,26 @@ impl Port {
         if held.count_ones() > 1 {
             order.sort_unstable_by_key(|at| batch[usize::from(*at)].0);
         }
-        let outgoing = Outgoing { port: self.clone(), now, batch, order, held };
+        let outgoing = Outgoing {
+            port: self.clone(),
+            now,
+            batch,
+            order,
+            held,
+        };
         if self.state.taps.active() {
             // Whoever watches the interface sees each packet as it is handed over.
             let mut wakers = Vec::new();
             for packet in outgoing.in_order() {
                 let mut pieces: SmallVec<[&[u8]; 4]> = SmallVec::from_iter([&packet.head[..]]);
                 pieces.extend(packet.body.iter().map(|piece| &piece[..]));
-                self.state.taps.see(&inner.memory, now, crate::capture::Direction::Out, &pieces, &mut wakers);
+                self.state.taps.see(
+                    &inner.memory,
+                    now,
+                    crate::capture::Direction::Out,
+                    &pieces,
+                    &mut wakers,
+                );
             }
             for waker in wakers {
                 waker.wake();
@@ -839,7 +928,12 @@ impl Port {
         let port = &self.state.ports[self.index];
         let mut sleepers = port.sleepers.lock().unwrap_or_else(PoisonError::into_inner);
         sleepers.next += 1;
-        Outlet { port: self.clone(), number: sleepers.next, waits: false, looks: false }
+        Outlet {
+            port: self.clone(),
+            number: sleepers.next,
+            waits: false,
+            looks: false,
+        }
     }
 
     /// How many packets wait for the device.
@@ -881,11 +975,36 @@ mod tests {
     #[test]
     fn the_packets_of_a_connection_share_a_lane() {
         let one = lane(&v4(1, 2, protocol::TCP, 0x4000, &ports(80, 40_000)), &[]);
-        assert_eq!(lane(&v4(1, 2, protocol::TCP, 0x4000, &[&ports(80, 40_000)[..], b"with data behind"].concat()), &[]), one);
+        assert_eq!(
+            lane(
+                &v4(
+                    1,
+                    2,
+                    protocol::TCP,
+                    0x4000,
+                    &[&ports(80, 40_000)[..], b"with data behind"].concat()
+                ),
+                &[]
+            ),
+            one
+        );
         // The ports may lie behind the head, where a packet that is passed on keeps them.
-        assert_eq!(lane(&v4(1, 2, protocol::TCP, 0x4000, &[]), &[Bytes::from(ports(80, 40_000))]), one);
+        assert_eq!(
+            lane(
+                &v4(1, 2, protocol::TCP, 0x4000, &[]),
+                &[Bytes::from(ports(80, 40_000))]
+            ),
+            one
+        );
         // Other connections between the same two hosts spread over the lanes.
-        let lanes: std::collections::HashSet<usize> = (0..1000).map(|port| lane(&v4(1, 2, protocol::TCP, 0x4000, &ports(80, 40_000 + port)), &[])).collect();
+        let lanes: std::collections::HashSet<usize> = (0..1000)
+            .map(|port| {
+                lane(
+                    &v4(1, 2, protocol::TCP, 0x4000, &ports(80, 40_000 + port)),
+                    &[],
+                )
+            })
+            .collect();
         assert_eq!(lanes.len(), LANES, "a thousand connections use every lane");
         assert!(lanes.iter().all(|lane| *lane < LANES));
     }
@@ -894,11 +1013,27 @@ mod tests {
     fn fragments_and_other_protocols_go_by_their_addresses() {
         let by_addresses = lane(&v4(1, 2, protocol::ICMP, 0, &[8, 0, 0, 0]), &[]);
         // The fragments of a datagram, of which only the first has the ports.
-        assert_eq!(lane(&v4(1, 2, protocol::UDP, 0x2000, &ports(53, 9)), &[]), by_addresses);
-        assert_eq!(lane(&v4(1, 2, protocol::UDP, 185, b"more of it"), &[]), by_addresses);
-        assert_ne!(lane(&v4(1, 2, protocol::UDP, 0, &ports(53, 9)), &[]), by_addresses, "a whole datagram goes by its ports too");
-        let hosts: std::collections::HashSet<usize> = (0..=255).map(|host| lane(&v4(1, host, protocol::ICMP, 0, &[8, 0, 0, 0]), &[])).collect();
-        assert!(hosts.len() > LANES / 2, "other hosts have other lanes: {}", hosts.len());
+        assert_eq!(
+            lane(&v4(1, 2, protocol::UDP, 0x2000, &ports(53, 9)), &[]),
+            by_addresses
+        );
+        assert_eq!(
+            lane(&v4(1, 2, protocol::UDP, 185, b"more of it"), &[]),
+            by_addresses
+        );
+        assert_ne!(
+            lane(&v4(1, 2, protocol::UDP, 0, &ports(53, 9)), &[]),
+            by_addresses,
+            "a whole datagram goes by its ports too"
+        );
+        let hosts: std::collections::HashSet<usize> = (0..=255)
+            .map(|host| lane(&v4(1, host, protocol::ICMP, 0, &[8, 0, 0, 0]), &[]))
+            .collect();
+        assert!(
+            hosts.len() > LANES / 2,
+            "other hosts have other lanes: {}",
+            hosts.len()
+        );
     }
 
     #[test]
@@ -915,11 +1050,26 @@ mod tests {
             packet
         };
         let one = lane(&v6(1, protocol::TCP, &ports(443, 50_000)), &[]);
-        assert_eq!(lane(&v6(1, protocol::TCP, &[&ports(443, 50_000)[..], b"data"].concat()), &[]), one);
-        let lanes: std::collections::HashSet<usize> = (0..1000).map(|port| lane(&v6(1, protocol::TCP, &ports(443, 50_000 + port)), &[])).collect();
+        assert_eq!(
+            lane(
+                &v6(
+                    1,
+                    protocol::TCP,
+                    &[&ports(443, 50_000)[..], b"data"].concat()
+                ),
+                &[]
+            ),
+            one
+        );
+        let lanes: std::collections::HashSet<usize> = (0..1000)
+            .map(|port| lane(&v6(1, protocol::TCP, &ports(443, 50_000 + port)), &[]))
+            .collect();
         assert_eq!(lanes.len(), LANES);
         // Behind an extension header the ports are not looked for.
-        assert_eq!(lane(&v6(1, protocol::HOP_BY_HOP, &ports(443, 50_000)), &[]), lane(&v6(1, protocol::HOP_BY_HOP, &ports(443, 50_001)), &[]));
+        assert_eq!(
+            lane(&v6(1, protocol::HOP_BY_HOP, &ports(443, 50_000)), &[]),
+            lane(&v6(1, protocol::HOP_BY_HOP, &ports(443, 50_001)), &[])
+        );
         // An ARP packet, and bytes too short to be a packet.
         assert_eq!(lane(&[0, 1, 8, 0, 6, 4, 0, 1], &[]), 0);
         assert_eq!(lane(&[0x45, 0, 0], &[]), 0);

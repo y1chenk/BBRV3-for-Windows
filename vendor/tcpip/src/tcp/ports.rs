@@ -27,13 +27,25 @@ fn bytes(addr: IpAddr) -> [u8; 16] {
 
 impl Ports {
     pub fn new() -> Ports {
-        Ports { counters: vec![0; COUNTERS].into_boxed_slice() }
+        Ports {
+            counters: vec![0; COUNTERS].into_boxed_slice(),
+        }
     }
 
     /// A port for a connection from `local` to `remote`: the first one that `suitable` takes,
     /// starting where the two ends and the keys of the stack say.
-    pub fn choose(&mut self, keys: &Keys, local: IpAddr, remote: SocketAddr, mut suitable: impl FnMut(u16) -> bool) -> Option<u16> {
-        let parts: [&[u8]; 3] = [&bytes(local), &bytes(remote.ip()), &remote.port().to_be_bytes()];
+    pub fn choose(
+        &mut self,
+        keys: &Keys,
+        local: IpAddr,
+        remote: SocketAddr,
+        mut suitable: impl FnMut(u16) -> bool,
+    ) -> Option<u16> {
+        let parts: [&[u8]; 3] = [
+            &bytes(local),
+            &bytes(remote.ip()),
+            &remote.port().to_be_bytes(),
+        ];
         let offset = keys.port_offset.hash_parts(&parts) as u32;
         let counter = &mut self.counters[keys.port_step.hash_parts(&parts) as usize % COUNTERS];
         for _ in 0..COUNT {
@@ -73,15 +85,35 @@ mod tests {
         let keys = Keys::new([2; 32]);
         let mut ports = Ports::new();
         let local: IpAddr = "10.0.0.1".parse().unwrap();
-        let first = ports.choose(&keys, local, "192.0.2.7:443".parse().unwrap(), |_| true).unwrap();
+        let first = ports
+            .choose(&keys, local, "192.0.2.7:443".parse().unwrap(), |_| true)
+            .unwrap();
         let mut ports = Ports::new();
-        let second = ports.choose(&keys, local, "192.0.2.7:443".parse().unwrap(), |port| port != first).unwrap();
+        let second = ports
+            .choose(&keys, local, "192.0.2.7:443".parse().unwrap(), |port| {
+                port != first
+            })
+            .unwrap();
         assert_ne!(first, second);
         let mut ports = Ports::new();
-        let other = ports.choose(&keys, local, "192.0.2.8:443".parse().unwrap(), |_| true).unwrap();
+        let other = ports
+            .choose(&keys, local, "192.0.2.8:443".parse().unwrap(), |_| true)
+            .unwrap();
         assert_ne!(first, other, "another peer starts somewhere else");
-        assert_eq!(ports.choose(&keys, local, "192.0.2.8:443".parse().unwrap(), |_| false), None);
+        assert_eq!(
+            ports.choose(&keys, local, "192.0.2.8:443".parse().unwrap(), |_| false),
+            None
+        );
         let mut ports = Ports::new();
-        assert_ne!(Ports::choose(&mut ports, &Keys::new([3; 32]), local, "192.0.2.7:443".parse().unwrap(), |_| true), Some(first));
+        assert_ne!(
+            Ports::choose(
+                &mut ports,
+                &Keys::new([3; 32]),
+                local,
+                "192.0.2.7:443".parse().unwrap(),
+                |_| true
+            ),
+            Some(first)
+        );
     }
 }

@@ -1,15 +1,19 @@
 /target/
 *.exe
 *.pdb
-config.toml
-!config.example.toml
+*.dll
+*.sys
+*.old
+*.new
+/config.toml
 /.config.toml.lock
 /.config.toml.*.tmp
 .DS_Store
 Thumbs.db
-.vscode/
-.idea/
-/WinDivert.dll
-/WinDivert64.sys
+/.vscode/
+/.idea/
 
-!/.cargo/config.toml
+
+# Local publication assets (upload separately to GitHub Releases)
+/release-assets/
+**/target/

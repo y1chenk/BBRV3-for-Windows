@@ -1,4 +1,4 @@
-use super::*;
+use super::{AdaptiveWait, Arc, AtomicBool, Duration, Event, Instant, Receiver, Sender, Wake, io};
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr::null,
@@ -78,7 +78,8 @@ impl DeadlineWait {
             owned(unsafe { CreateWaitableTimerExW(null(), null(), flags, TIMER_ALL_ACCESS) })
         };
         let timer = create(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION).or_else(|err| {
-            if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            if err.raw_os_error() == Some(i32::from_ne_bytes(ERROR_INVALID_PARAMETER.to_ne_bytes()))
+            {
                 create(0)
             } else {
                 Err(err)
@@ -106,8 +107,7 @@ impl DeadlineWait {
                 Err(crossbeam_channel::TryRecvError::Disconnected) => return Ok(Wake::Closed),
                 Err(crossbeam_channel::TryRecvError::Empty) => {}
             }
-            let mut target = None;
-            if let Some(at) = deadline {
+            let target = if let Some(at) = deadline {
                 let now = Instant::now();
                 if now >= at {
                     return Ok(Wake::Deadline);
@@ -118,13 +118,17 @@ impl DeadlineWait {
                     std::hint::spin_loop();
                     continue;
                 }
-                let sleep = remaining - spin;
-                let ticks = -(sleep.as_nanos().div_ceil(100).min(i64::MAX as u128) as i64);
-                if unsafe { SetWaitableTimer(handles[1], &ticks, 0, None, null(), 0) } == 0 {
+                let sleep = remaining.saturating_sub(spin);
+                let ticks = -(i64::try_from(sleep.as_nanos().div_ceil(100)).unwrap_or(i64::MAX));
+                if unsafe { SetWaitableTimer(handles[1], &raw const ticks, 0, None, null(), 0) }
+                    == 0
+                {
                     return Err(io::Error::last_os_error());
                 }
-                target = Some(at - spin);
-            }
+                at.checked_sub(spin)
+            } else {
+                None
+            };
             // Arm, then check again. A producer racing the second check either
             // leaves a message in the queue or signals the auto-reset event.
             sender.signal.parked.store(true, SeqCst);
@@ -149,6 +153,7 @@ impl DeadlineWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
     #[test]
     fn arrival_interrupts_deadline_and_idle_then_timer_expires() {
         let (tx, rx) = EventSender::channel(1).unwrap();

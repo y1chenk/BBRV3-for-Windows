@@ -1,4 +1,5 @@
-//! Google BBRv3 transport adapter and ACK-accounting reference model.
+//! Google `BBRv3` transport adapter and ACK-accounting reference model.
+//!
 //! The active sender gets packet-timed samples from the TCP scoreboard in
 //! vendor/tcpip. The independent byte-oriented sampler exercises invariants
 //! for cumulative acknowledgements, SACK and retransmission in unit tests.
@@ -34,12 +35,17 @@ struct ControllerIo {
     view: SenderView,
 }
 
+const fn low_u32(value: u64) -> u32 {
+    let [a, b, c, d, _, _, _, _] = value.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}
+
 impl Transport for ControllerIo {
     // A millisecond wrapping clock retains Linux-style signed tick distances
     // across long idle periods. Delivery sampling still uses microseconds.
     const TIMER_HZ: u32 = 1_000;
     fn now_ticks(&self) -> u32 {
-        (self.now / 1000) as u32
+        low_u32(self.now / 1000)
     }
     fn now_us(&self) -> u64 {
         self.now
@@ -109,15 +115,18 @@ impl Transport for ControllerIo {
     }
 }
 
-/// One WAN sender. The vendored fixed-point controller targets Google's dated
-/// release 674859761ded9f32690c7bdaf22ef585531452ed. Its only local change is
-/// a read-only telemetry accessor. Recovery detection belongs to TCP.
+/// One WAN sender targeting Google's pinned `BBRv3` controller.
+///
+/// The vendored fixed-point controller tracks commit
+/// `674859761ded9f32690c7bdaf22ef585531452ed`. Its only local change is
+/// a read-only telemetry accessor; recovery detection belongs to TCP.
 pub struct BbrV3Engine {
     model: Bbr,
     io: ControllerIo,
 }
 
 impl BbrV3Engine {
+    #[must_use]
     pub fn new(now_us: u64, mss: NonZeroU32, handshake_rtt_us: Option<u32>, seed: u64) -> Self {
         let mss = mss.get();
         let rtt = handshake_rtt_us.filter(|&v| v != u32::MAX);
@@ -152,11 +161,13 @@ impl BbrV3Engine {
         if let Some(rtt) = view.min_rtt_us {
             self.io.min_rtt = Some(rtt);
         }
-        if self
-            .io
-            .limited_until
-            .is_some_and(|end| (view.delivered_packets as u32).wrapping_sub(end as u32) as i32 > 0)
-        {
+        if self.io.limited_until.is_some_and(|end| {
+            i32::from_ne_bytes(
+                low_u32(view.delivered_packets)
+                    .wrapping_sub(low_u32(end))
+                    .to_ne_bytes(),
+            ) > 0
+        }) {
             self.io.limited_until = None;
         }
     }
@@ -191,27 +202,34 @@ impl BbrV3Engine {
             },
         );
     }
-    pub fn forced_app_limited(&self) -> bool {
+    #[must_use]
+    pub const fn forced_app_limited(&self) -> bool {
         self.io.limited_until.is_some()
     }
-    pub fn window_packets(&self) -> u32 {
+    #[must_use]
+    pub const fn window_packets(&self) -> u32 {
         self.io.window
     }
-    pub fn window_bytes(&self) -> u32 {
+    #[must_use]
+    pub const fn window_bytes(&self) -> u32 {
         self.io.window.saturating_mul(self.io.mss)
     }
-    pub fn ssthresh_bytes(&self) -> u32 {
+    #[must_use]
+    pub const fn ssthresh_bytes(&self) -> u32 {
         self.io.ssthresh.saturating_mul(self.io.mss)
     }
-    pub fn pacing_bytes_per_second(&self) -> u64 {
+    #[must_use]
+    pub const fn pacing_bytes_per_second(&self) -> u64 {
         self.io.pacing
     }
+    #[must_use]
     pub fn model(&self) -> ModelSnapshot {
         self.model.model_snapshot()
     }
+    #[must_use]
     pub fn max_bandwidth_bps(&self) -> u64 {
         let scaled = u128::from(self.model().max_bw_q24) * u128::from(self.io.mss) * 8_000_000;
-        (scaled >> 24).min(u128::from(u64::MAX)) as u64
+        u64::try_from(scaled >> 24).unwrap_or(u64::MAX)
     }
 }
 
@@ -238,7 +256,7 @@ pub struct SentRange {
 impl SentRange {
     /// Split a still-outstanding range at an ACK/SACK boundary. The original
     /// becomes the suffix. Both pieces retain their physical send-time stamp.
-    pub fn split_prefix(&mut self, bytes: NonZeroU32) -> Option<Self> {
+    pub const fn split_prefix(&mut self, bytes: NonZeroU32) -> Option<Self> {
         let bytes = bytes.get();
         if bytes >= self.pending_bytes {
             return None;
@@ -413,23 +431,30 @@ pub struct PacketRatio {
 }
 
 impl PacketRatio {
+    #[must_use]
     pub fn new(marked: u64, total: u64) -> Option<Self> {
         (total != 0 && marked <= total).then_some(Self { marked, total })
     }
 
+    #[must_use]
     pub fn above_percent(self, threshold: u8) -> bool {
         u128::from(self.marked) * 100 > u128::from(self.total) * u128::from(threshold)
     }
 
+    #[must_use]
     pub fn parts_per_million(self) -> u32 {
-        ((u128::from(self.marked) * 1_000_000 + u128::from(self.total / 2))
-            / u128::from(self.total)) as u32
+        u32::try_from(
+            (u128::from(self.marked) * 1_000_000 + u128::from(self.total / 2))
+                / u128::from(self.total),
+        )
+        .unwrap_or(u32::MAX)
     }
 }
 
-/// Low-pass telemetry with gain 1/16 per completed measurement round. Seed
-/// with an explicit prior when required. The first observation otherwise sets
-/// the initial value. One instance can track loss, another negotiated ECN.
+/// Low-pass telemetry with gain 1/16 per completed measurement round.
+///
+/// Seed with an explicit prior when required; otherwise the first observation
+/// sets the initial value. One instance can track loss and another negotiated ECN.
 #[derive(Default, Debug)]
 pub struct RoundEwma {
     ppm: Option<u32>,
@@ -443,7 +468,8 @@ impl RoundEwma {
         current
     }
 
-    pub fn value_ppm(&self) -> Option<u32> {
+    #[must_use]
+    pub const fn value_ppm(&self) -> Option<u32> {
         self.ppm
     }
 }

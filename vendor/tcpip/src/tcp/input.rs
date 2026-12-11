@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use super::conn::{CHALLENGE_INTERVAL, DEFAULT_MSS_V4, DEFAULT_MSS_V6, DELAYED_ACK, LINGER, MIN_MSS, QUICK_ACKS, Tcb, Timestamps};
+use super::conn::{
+    CHALLENGE_INTERVAL, DEFAULT_MSS_V4, DEFAULT_MSS_V6, DELAYED_ACK, LINGER, MIN_MSS, QUICK_ACKS,
+    Tcb, Timestamps,
+};
 use super::pmtu::{self, Search, Signal};
 use super::recv::{Chunks, Taken};
 use super::seq::{before, widen};
@@ -44,13 +47,19 @@ pub(crate) struct Segment {
 impl Segment {
     /// How much sequence space the segment takes.
     pub fn seq_len(&self) -> u64 {
-        self.len + u64::from(self.flags.contains(Flags::SYN)) + u64::from(self.flags.contains(Flags::FIN))
+        self.len
+            + u64::from(self.flags.contains(Flags::SYN))
+            + u64::from(self.flags.contains(Flags::FIN))
     }
 }
 
 /// Takes from the options of the peer's SYN what the two ends agree on.
 pub(crate) fn negotiate(context: &Context<'_>, conn: &mut Tcb, options: &Options) {
-    let default = if conn.tuple.remote.is_ipv4() { DEFAULT_MSS_V4 } else { DEFAULT_MSS_V6 };
+    let default = if conn.tuple.remote.is_ipv4() {
+        DEFAULT_MSS_V4
+    } else {
+        DEFAULT_MSS_V6
+    };
     conn.peer_mss = options.mss.map_or(default, u32::from).max(MIN_MSS);
     match options.window_scale {
         Some(shift) => conn.snd.wscale = shift.min(14),
@@ -60,9 +69,15 @@ pub(crate) fn negotiate(context: &Context<'_>, conn: &mut Tcb, options: &Options
         }
     }
     conn.sack = options.sack_permitted;
-    conn.ts = options.timestamp.map(|(value, _)| Timestamps { recent: value, recent_at: context.now });
+    conn.ts = options.timestamp.map(|(value, _)| Timestamps {
+        recent: value,
+        recent_at: context.now,
+    });
     conn.update_mss();
-    conn.snd.cc = conn.options.congestion.build(conn.snd.mss, u64::from(conn.snd.iss));
+    conn.snd.cc = conn
+        .options
+        .congestion
+        .build(conn.snd.mss, u64::from(conn.snd.iss));
     conn.rcv.reserve = 2 * u64::from(conn.snd.mss);
     // The window of a SYN is not scaled: what it told the peer is at most 65,535 bytes.
     conn.rcv.edge = conn.rcv.nxt + conn.rcv.window().min(65_535);
@@ -151,7 +166,11 @@ fn syn_sent(context: &mut Context<'_>, conn: &mut Tcb, seg: Segment) {
     // The peer agrees to congestion notification with one of the two flags that asked for
     // it (RFC 3168, section 6.1.1). A peer that opens at the same time asks for it with
     // both, as this end did: the two have agreed then.
-    let agreed = if acked.is_some() { !flags.contains(Flags::CWR) } else { flags.contains(Flags::CWR) };
+    let agreed = if acked.is_some() {
+        !flags.contains(Flags::CWR)
+    } else {
+        flags.contains(Flags::CWR)
+    };
     conn.ecn = conn.ecn_request && flags.contains(Flags::ECE) && agreed;
     // The window of a SYN is not scaled.
     conn.snd.wnd = u64::from(seg.window);
@@ -183,9 +202,15 @@ fn syn_sent(context: &mut Context<'_>, conn: &mut Tcb, seg: Segment) {
 /// for the next connection to this server, and whether the data that went with the SYN was
 /// taken.
 fn fast_opened(context: &mut Context<'_>, conn: &mut Tcb, seg: &Segment) {
-    let Some(tried) = conn.fast_open.take() else { return };
+    let Some(tried) = conn.fast_open.take() else {
+        return;
+    };
     let peer = conn.tuple.remote.ip();
-    let mut cache = context.inner.fast_open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = context
+        .inner
+        .fast_open
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if conn.snd.una < conn.snd.nxt {
         // The server took the SYN and not its data: it does not know the cookie any more.
         // The data goes again at once.
@@ -195,8 +220,19 @@ fn fast_opened(context: &mut Context<'_>, conn: &mut Tcb, seg: &Segment) {
         recovery::send_again(conn, context.now);
     }
     if let Some(cookie) = seg.options.fast_open.filter(|cookie| !cookie.is_request()) {
-        let default = if peer.is_ipv4() { DEFAULT_MSS_V4 } else { DEFAULT_MSS_V6 };
-        cache.learned(peer, cookie, seg.options.mss.map_or(default as u16, |mss| mss.max(MIN_MSS as u16)), context.now);
+        let default = if peer.is_ipv4() {
+            DEFAULT_MSS_V4
+        } else {
+            DEFAULT_MSS_V6
+        };
+        cache.learned(
+            peer,
+            cookie,
+            seg.options
+                .mss
+                .map_or(default as u16, |mss| mss.max(MIN_MSS as u16)),
+            context.now,
+        );
     }
 }
 
@@ -204,7 +240,11 @@ fn fast_opened(context: &mut Context<'_>, conn: &mut Tcb, seg: &Segment) {
 fn established(context: &mut Context<'_>, conn: &mut Tcb) {
     // An application that finished sending before the handshake was done has its FIN
     // waiting.
-    conn.state = if conn.snd.fin.is_some() { State::FinWait1 } else { State::Established };
+    conn.state = if conn.snd.fin.is_some() {
+        State::FinWait1
+    } else {
+        State::Established
+    };
     conn.snd.backoff = 0;
     conn.snd.retries = 0;
     if !conn.queued
@@ -225,7 +265,10 @@ fn established(context: &mut Context<'_>, conn: &mut Tcb) {
 /// Notes that the peer is owed a challenge acknowledgment, if none was sent lately (RFC 5961,
 /// section 7).
 fn challenge(conn: &mut Tcb, now: Instant) {
-    if conn.challenged.is_none_or(|at| now.since(at) >= CHALLENGE_INTERVAL) {
+    if conn
+        .challenged
+        .is_none_or(|at| now.since(at) >= CHALLENGE_INTERVAL)
+    {
         conn.challenged = Some(now);
         conn.ack.needed = true;
     }
@@ -296,7 +339,11 @@ fn synchronized(context: &mut Context<'_>, conn: &mut Tcb, mut seg: Segment) {
         && before(value, ts.recent.wrapping_sub(1))
         && now.since(ts.recent_at) < TIMESTAMP_AGE
     {
-        context.dropped(if again { DropReason::Duplicate } else { DropReason::OutOfWindow });
+        context.dropped(if again {
+            DropReason::Duplicate
+        } else {
+            DropReason::OutOfWindow
+        });
         turned_away(conn, &seg, now);
         return;
     }
@@ -340,7 +387,11 @@ fn synchronized(context: &mut Context<'_>, conn: &mut Tcb, mut seg: Segment) {
         // segment in the window. What it carries is reported as arrived before, at once.
         context.dropped(DropReason::Duplicate);
         if seg.len > 0 {
-            let taken = conn.rcv.insert(&context.inner.memory, start, std::mem::take(&mut seg.payload));
+            let taken = conn.rcv.insert(
+                &context.inner.memory,
+                start,
+                std::mem::take(&mut seg.payload),
+            );
             debug_assert!(taken.duplicate);
             seg.len = 0;
         }
@@ -349,11 +400,19 @@ fn synchronized(context: &mut Context<'_>, conn: &mut Tcb, mut seg: Segment) {
         flags = flags.without(Flags::FIN);
         seg.flags = flags;
     } else if !acceptable {
-        context.dropped(if again { DropReason::Duplicate } else { DropReason::OutOfWindow });
+        context.dropped(if again {
+            DropReason::Duplicate
+        } else {
+            DropReason::OutOfWindow
+        });
         if !rst {
             if again && seg.len > 0 {
                 // Data that has arrived before is reported as such.
-                let taken = conn.rcv.insert(&context.inner.memory, start, std::mem::take(&mut seg.payload));
+                let taken = conn.rcv.insert(
+                    &context.inner.memory,
+                    start,
+                    std::mem::take(&mut seg.payload),
+                );
                 debug_assert!(taken.duplicate);
             }
             turned_away(conn, &seg, now);
@@ -368,8 +427,17 @@ fn synchronized(context: &mut Context<'_>, conn: &mut Tcb, mut seg: Segment) {
         // Only a reset at exactly the next expected sequence number is believed; one that
         // merely lies in the window is asked about (RFC 5961, section 3).
         if start == nxt {
-            let error = if conn.state == State::SynReceived { Error::ConnectionRefused } else { Error::ConnectionReset };
-            context.inner.stats.tcp.resets_received.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let error = if conn.state == State::SynReceived {
+                Error::ConnectionRefused
+            } else {
+                Error::ConnectionReset
+            };
+            context
+                .inner
+                .stats
+                .tcp
+                .resets_received
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             conn.fail(context, error);
         } else {
             challenge(conn, now);
@@ -428,7 +496,14 @@ fn synchronized(context: &mut Context<'_>, conn: &mut Tcb, mut seg: Segment) {
                 }
             }
         }
-        recovery::on_ack(context, conn, ack, &seg, window_changed, conn.ecn && flags.contains(Flags::ECE));
+        recovery::on_ack(
+            context,
+            conn,
+            ack,
+            &seg,
+            window_changed,
+            conn.ecn && flags.contains(Flags::ECE),
+        );
     }
 
     // The timestamp to echo: that of the segment that holds the last byte acknowledged
@@ -485,7 +560,12 @@ fn schedule_ack(conn: &mut Tcb, now: Instant, taken: &Taken, packets: u32) {
         ack.quick = QUICK_ACKS;
         ack.duplicates += packets;
     }
-    let at_once = taken.out_of_order || taken.duplicate || filled_gap || conn.options.quick_ack || ack.quick > 0 || ack.pending >= 2;
+    let at_once = taken.out_of_order
+        || taken.duplicate
+        || filled_gap
+        || conn.options.quick_ack
+        || ack.quick > 0
+        || ack.pending >= 2;
     ack.quick = ack.quick.saturating_sub(1);
     if at_once {
         ack.needed = true;
@@ -523,13 +603,16 @@ fn text(context: &mut Context<'_>, conn: &mut Tcb, start: i64, seg: Segment) {
                     }
                 }
                 let mut payload = seg.payload;
-                conn.rcv.make_room(&context.inner.memory, &context.inner.pool, &mut payload);
+                conn.rcv
+                    .make_room(&context.inner.memory, &context.inner.pool, &mut payload);
                 let taken = conn.rcv.insert(&context.inner.memory, start, payload);
                 conn.counted.bytes_received += taken.advanced;
                 match taken.dropped {
                     // What the buffer could not take is not acknowledged: the peer sends it
                     // again when there is room.
-                    Some(reason @ (DropReason::ReceiveBuffer | DropReason::MemoryLimit)) => context.dropped(reason),
+                    Some(reason @ (DropReason::ReceiveBuffer | DropReason::MemoryLimit)) => {
+                        context.dropped(reason)
+                    }
                     Some(reason) => {
                         context.dropped(reason);
                         conn.ack.needed = true;
@@ -537,9 +620,19 @@ fn text(context: &mut Context<'_>, conn: &mut Tcb, start: i64, seg: Segment) {
                     None => schedule_ack(conn, now, &taken, seg.packets),
                 }
                 if taken.advanced > 0 {
-                    let echo = seg.options.timestamp.map(|(_, echo)| (echo, conn.timestamp(now).wrapping_sub(echo))).filter(|(echo, ago)| *echo != 0 && *ago < 1 << 31);
-                    let echo = echo.map(|(echo, ago)| (echo, Duration::from_millis(u64::from(ago))));
-                    conn.rcv.measure(now, seg.len / u64::from(seg.packets.max(1)), conn.ts.is_some(), echo);
+                    let echo = seg
+                        .options
+                        .timestamp
+                        .map(|(_, echo)| (echo, conn.timestamp(now).wrapping_sub(echo)))
+                        .filter(|(echo, ago)| *echo != 0 && *ago < 1 << 31);
+                    let echo =
+                        echo.map(|(echo, ago)| (echo, Duration::from_millis(u64::from(ago))));
+                    conn.rcv.measure(
+                        now,
+                        seg.len / u64::from(seg.packets.max(1)),
+                        conn.ts.is_some(),
+                        echo,
+                    );
                     conn.wake_reader(&mut context.wakers);
                 }
             }
@@ -547,7 +640,11 @@ fn text(context: &mut Context<'_>, conn: &mut Tcb, start: i64, seg: Segment) {
             _ => context.dropped(DropReason::State),
         }
     }
-    if fin && fin_at >= conn.rcv.nxt as i64 && fin_at < conn.rcv.limit().max(conn.rcv.nxt + 1) as i64 && conn.rcv.fin.is_none() {
+    if fin
+        && fin_at >= conn.rcv.nxt as i64
+        && fin_at < conn.rcv.limit().max(conn.rcv.nxt + 1) as i64
+        && conn.rcv.fin.is_none()
+    {
         conn.rcv.fin = Some(fin_at as u64);
     }
     if conn.rcv.fin == Some(conn.rcv.nxt) {

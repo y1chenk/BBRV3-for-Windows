@@ -36,7 +36,11 @@ impl Packet {
     /// Reads a packet. Anything but IPv4 over Ethernet is malformed.
     pub fn parse(data: &[u8]) -> Result<Packet> {
         need(data, LEN)?;
-        if get16(data, 0) != 1 || get16(data, 2) != super::ethernet::ethertype::IPV4 || data[4] != 6 || data[5] != 4 {
+        if get16(data, 0) != 1
+            || get16(data, 2) != super::ethernet::ethertype::IPV4
+            || data[4] != 6
+            || data[5] != 4
+        {
             return Err(Error::Malformed);
         }
         let operation = match get16(data, 6) {
@@ -62,10 +66,14 @@ impl Packet {
         put16(out, 2, super::ethernet::ethertype::IPV4);
         out[4] = 6;
         out[5] = 4;
-        put16(out, 6, match self.operation {
-            Operation::Request => 1,
-            Operation::Reply => 2,
-        });
+        put16(
+            out,
+            6,
+            match self.operation {
+                Operation::Request => 1,
+                Operation::Reply => 2,
+            },
+        );
         out[8..14].copy_from_slice(&self.sender_hardware.0);
         out[14..18].copy_from_slice(&self.sender_protocol.octets());
         out[18..24].copy_from_slice(&self.target_hardware.0);
@@ -82,12 +90,16 @@ mod tests {
     #[test]
     fn a_request_reads_field_by_field() {
         let bytes = [
-            0, 1, 8, 0, 6, 4, 0, 1, 0x52, 0x54, 0, 0x12, 0x34, 0x56, 10, 0, 0, 2, 0, 0, 0, 0, 0, 0, 10, 0, 0, 1,
+            0, 1, 8, 0, 6, 4, 0, 1, 0x52, 0x54, 0, 0x12, 0x34, 0x56, 10, 0, 0, 2, 0, 0, 0, 0, 0, 0,
+            10, 0, 0, 1,
         ];
         let packet = Packet::parse(&bytes).unwrap();
         assert_eq!(packet.operation, Operation::Request);
         assert_eq!(packet.sender_hardware.to_string(), "52:54:00:12:34:56");
-        assert_eq!((packet.sender_protocol, packet.target_protocol), (Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(
+            (packet.sender_protocol, packet.target_protocol),
+            (Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1))
+        );
         let mut out = [0u8; LEN];
         packet.emit(&mut out);
         assert_eq!(out, bytes);
@@ -96,8 +108,14 @@ mod tests {
     #[test]
     fn other_kinds_of_arp_are_refused() {
         let mut bytes = [0u8; LEN];
-        Packet { operation: Operation::Reply, sender_hardware: Address([2; 6]), sender_protocol: Ipv4Addr::LOCALHOST, target_hardware: Address([4; 6]), target_protocol: Ipv4Addr::BROADCAST }
-            .emit(&mut bytes);
+        Packet {
+            operation: Operation::Reply,
+            sender_hardware: Address([2; 6]),
+            sender_protocol: Ipv4Addr::LOCALHOST,
+            target_hardware: Address([4; 6]),
+            target_protocol: Ipv4Addr::BROADCAST,
+        }
+        .emit(&mut bytes);
         assert!(Packet::parse(&bytes).is_ok());
         assert_eq!(Packet::parse(&bytes[..27]), Err(Error::Truncated));
         for (at, value) in [(1, 6), (2, 0x86), (4, 8), (5, 16), (7, 3)] {

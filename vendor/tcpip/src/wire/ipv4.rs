@@ -107,9 +107,21 @@ impl Header {
     /// Writes the header and its checksum into the first `header_len` bytes of `out`.
     /// `options` fill the header beyond its first twenty bytes.
     pub fn emit(&self, options: &[u8], out: &mut [u8]) {
-        assert_eq!(HEADER_LEN + options.len(), self.header_len, "the options do not fill the header");
-        assert!(self.header_len.is_multiple_of(4) && self.header_len <= MAX_HEADER_LEN, "a header of {} bytes", self.header_len);
-        assert!(self.total_len <= 0xffff && self.fragment_offset.is_multiple_of(8) && self.fragment_offset / 8 <= 0x1fff);
+        assert_eq!(
+            HEADER_LEN + options.len(),
+            self.header_len,
+            "the options do not fill the header"
+        );
+        assert!(
+            self.header_len.is_multiple_of(4) && self.header_len <= MAX_HEADER_LEN,
+            "a header of {} bytes",
+            self.header_len
+        );
+        assert!(
+            self.total_len <= 0xffff
+                && self.fragment_offset.is_multiple_of(8)
+                && self.fragment_offset / 8 <= 0x1fff
+        );
         out[0] = 0x40 | (self.header_len / 4) as u8;
         out[1] = self.tos;
         put16(out, 2, self.total_len as u16);
@@ -166,7 +178,10 @@ mod tests {
     use super::*;
 
     /// The header of RFC 1071's kind of example, as captured from a real ping.
-    const PING: [u8; 20] = [0x45, 0x00, 0x00, 0x54, 0xa6, 0xf2, 0x40, 0x00, 0x40, 0x01, 0x7f, 0xb4, 0x0a, 0x00, 0x00, 0x02, 0x0a, 0x00, 0x00, 0x01];
+    const PING: [u8; 20] = [
+        0x45, 0x00, 0x00, 0x54, 0xa6, 0xf2, 0x40, 0x00, 0x40, 0x01, 0x7f, 0xb4, 0x0a, 0x00, 0x00,
+        0x02, 0x0a, 0x00, 0x00, 0x01,
+    ];
 
     fn ping() -> Vec<u8> {
         let mut packet = PING.to_vec();
@@ -181,7 +196,10 @@ mod tests {
         assert_eq!(header.total_len, 84);
         assert_eq!((header.id, header.ttl, header.protocol), (0xa6f2, 64, 1));
         assert!(header.dont_fragment && !header.more_fragments && !header.is_fragment());
-        assert_eq!((header.src, header.dst), (Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1)));
+        assert_eq!(
+            (header.src, header.dst),
+            (Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1))
+        );
         assert_eq!(header.payload_len(), 64);
         let mut out = [0u8; 20];
         header.emit(&[], &mut out);
@@ -192,16 +210,32 @@ mod tests {
     fn wrong_headers_are_refused() {
         let packet = ping();
         assert_eq!(Header::parse(&packet[..19], true), Err(Error::Truncated));
-        assert_eq!(Header::parse(&packet[..83], true), Err(Error::Truncated), "shorter than its total length");
+        assert_eq!(
+            Header::parse(&packet[..83], true),
+            Err(Error::Truncated),
+            "shorter than its total length"
+        );
         let mut wrong = packet.clone();
         wrong[0] = 0x65;
-        assert_eq!(Header::parse(&wrong, true), Err(Error::Malformed), "version");
+        assert_eq!(
+            Header::parse(&wrong, true),
+            Err(Error::Malformed),
+            "version"
+        );
         wrong[0] = 0x44;
-        assert_eq!(Header::parse(&wrong, true), Err(Error::Malformed), "header length");
+        assert_eq!(
+            Header::parse(&wrong, true),
+            Err(Error::Malformed),
+            "header length"
+        );
         let mut wrong = packet.clone();
         wrong[3] = 19;
         wrong[2] = 0;
-        assert_eq!(Header::parse(&wrong, true), Err(Error::Malformed), "total length below the header length");
+        assert_eq!(
+            Header::parse(&wrong, true),
+            Err(Error::Malformed),
+            "total length below the header length"
+        );
         let mut wrong = packet.clone();
         wrong[8] = 63;
         assert_eq!(Header::parse(&wrong, true), Err(Error::Checksum));
@@ -230,9 +264,17 @@ mod tests {
         let plain = [0x94, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         header.emit(&plain, &mut out);
         assert!(!Header::parse(&out, true).unwrap().source_route);
-        for wrong in [[7u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [7, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7]] {
+        for wrong in [
+            [7u8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            [7, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7],
+        ] {
             header.emit(&wrong, &mut out);
-            assert_eq!(Header::parse(&out, true), Err(Error::Malformed), "{wrong:?}");
+            assert_eq!(
+                Header::parse(&out, true),
+                Err(Error::Malformed),
+                "{wrong:?}"
+            );
         }
     }
 

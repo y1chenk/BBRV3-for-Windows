@@ -108,24 +108,57 @@ pub(crate) struct Echoes {
 
 impl Echoes {
     pub fn new(key: Key) -> Echoes {
-        Echoes { pings: RwLock::new(None), sockets: RwLock::new(HashMap::with_hasher(key)) }
+        Echoes {
+            pings: RwLock::new(None),
+            sockets: RwLock::new(HashMap::with_hasher(key)),
+        }
     }
 
     fn socket(&self, id: u16, local: IpAddr) -> Option<Arc<EchoShared>> {
         let sockets = self.sockets.read().unwrap_or_else(PoisonError::into_inner);
-        sockets.get(&id).filter(|socket| socket.local.is_none_or(|bound| bound == local)).cloned()
+        sockets
+            .get(&id)
+            .filter(|socket| socket.local.is_none_or(|bound| bound == local))
+            .cloned()
     }
 
     /// Hands an echo request for another host to the application that takes them. Returns
     /// whether there is one.
-    pub fn request(&self, context: &mut Context<'_>, packet: &Packet<'_>, id: u16, seq: u16) -> bool {
-        let Some(pings) = self.pings.read().unwrap_or_else(PoisonError::into_inner).clone() else { return false };
+    pub fn request(
+        &self,
+        context: &mut Context<'_>,
+        packet: &Packet<'_>,
+        id: u16,
+        seq: u16,
+    ) -> bool {
+        let Some(pings) = self
+            .pings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return false;
+        };
         if at_limit(context) {
             return true;
         }
         let (payload, charge) = packet.keep_whole(context.inner, &packet.payload()[8..]);
-        let ping = Ping { src: packet.src, dst: packet.dst, id, seq, payload, interface: packet.iface.id, tos: packet.tos, hop_limit: packet.hop_limit };
-        if !pings.inbox.push(&context.inner.memory, ping, charge + PER_MESSAGE, &mut context.wakers) {
+        let ping = Ping {
+            src: packet.src,
+            dst: packet.dst,
+            id,
+            seq,
+            payload,
+            interface: packet.iface.id,
+            tos: packet.tos,
+            hop_limit: packet.hop_limit,
+        };
+        if !pings.inbox.push(
+            &context.inner.memory,
+            ping,
+            charge + PER_MESSAGE,
+            &mut context.wakers,
+        ) {
             context.dropped(DropReason::ReceiveBuffer);
         }
         true
@@ -134,13 +167,26 @@ impl Echoes {
     /// Hands an echo reply to the socket whose request it answers. Returns whether there is
     /// one.
     pub fn reply(&self, context: &mut Context<'_>, packet: &Packet<'_>, id: u16, seq: u16) -> bool {
-        let Some(socket) = self.socket(id, packet.dst) else { return false };
+        let Some(socket) = self.socket(id, packet.dst) else {
+            return false;
+        };
         if at_limit(context) {
             return true;
         }
         let (payload, charge) = packet.keep_whole(context.inner, &packet.payload()[8..]);
-        let reply = Reply { from: packet.src, seq, payload, hop_limit: packet.hop_limit, answer: Answer::Echo };
-        if !socket.inbox.push(&context.inner.memory, reply, charge + PER_MESSAGE, &mut context.wakers) {
+        let reply = Reply {
+            from: packet.src,
+            seq,
+            payload,
+            hop_limit: packet.hop_limit,
+            answer: Answer::Echo,
+        };
+        if !socket.inbox.push(
+            &context.inner.memory,
+            reply,
+            charge + PER_MESSAGE,
+            &mut context.wakers,
+        ) {
             context.dropped(DropReason::ReceiveBuffer);
         }
         true
@@ -148,8 +194,18 @@ impl Echoes {
 
     /// Hands what an ICMP error from `from` says about the echo request `id`, `seq` that
     /// went out from `local` to the socket that sent it. Returns whether there is one.
-    pub fn error(&self, context: &mut Context<'_>, from: (IpAddr, u8), local: IpAddr, id: u16, seq: u16, signal: Signal) -> bool {
-        let Some(socket) = self.socket(id, local) else { return false };
+    pub fn error(
+        &self,
+        context: &mut Context<'_>,
+        from: (IpAddr, u8),
+        local: IpAddr,
+        id: u16,
+        seq: u16,
+        signal: Signal,
+    ) -> bool {
+        let Some(socket) = self.socket(id, local) else {
+            return false;
+        };
         if at_limit(context) {
             return true;
         }
@@ -159,8 +215,19 @@ impl Echoes {
             Signal::HopsExceeded => Answer::HopsExceeded,
             Signal::TooBig { mtu, .. } => Answer::TooBig { mtu },
         };
-        let reply = Reply { from: from.0, seq, payload: Bytes::new(), hop_limit: from.1, answer };
-        if !socket.inbox.push(&context.inner.memory, reply, PER_MESSAGE, &mut context.wakers) {
+        let reply = Reply {
+            from: from.0,
+            seq,
+            payload: Bytes::new(),
+            hop_limit: from.1,
+            answer,
+        };
+        if !socket.inbox.push(
+            &context.inner.memory,
+            reply,
+            PER_MESSAGE,
+            &mut context.wakers,
+        ) {
             context.dropped(DropReason::ReceiveBuffer);
         }
         true
@@ -185,8 +252,15 @@ struct PingsBound {
 impl Drop for PingsBound {
     fn drop(&mut self) {
         let inner = &self.stack.inner;
-        let mut pings = inner.echoes.pings.write().unwrap_or_else(PoisonError::into_inner);
-        if pings.as_ref().is_some_and(|current| Arc::ptr_eq(current, &self.shared)) {
+        let mut pings = inner
+            .echoes
+            .pings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if pings
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &self.shared))
+        {
             *pings = None;
         }
         drop(pings);
@@ -205,19 +279,33 @@ pub struct Pings {
 
 impl std::fmt::Debug for Pings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pings").field("waiting", &self.bound.shared.inbox.len()).finish()
+        f.debug_struct("Pings")
+            .field("waiting", &self.bound.shared.inbox.len())
+            .finish()
     }
 }
 
 impl Pings {
     pub(crate) fn open(stack: &Stack) -> Result<Pings> {
-        let mut pings = stack.inner.echoes.pings.write().unwrap_or_else(PoisonError::into_inner);
+        let mut pings = stack
+            .inner
+            .echoes
+            .pings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         if pings.is_some() {
             return Err(Error::AddressInUse);
         }
-        let shared = Arc::new(PingsShared { inbox: Inbox::new(PINGS_BUFFER) });
+        let shared = Arc::new(PingsShared {
+            inbox: Inbox::new(PINGS_BUFFER),
+        });
         *pings = Some(shared.clone());
-        Ok(Pings { bound: Arc::new(PingsBound { stack: stack.clone(), shared }) })
+        Ok(Pings {
+            bound: Arc::new(PingsBound {
+                stack: stack.clone(),
+                shared,
+            }),
+        })
     }
 
     fn inner(&self) -> &Inner {
@@ -226,12 +314,20 @@ impl Pings {
 
     /// The next echo request, when one has arrived.
     pub fn poll_recv(&self, cx: &mut TaskContext<'_>) -> Poll<Result<Ping>> {
-        self.bound.shared.inbox.pop(&self.inner().memory, Some(cx.waker())).map_or(Poll::Pending, |ping| Poll::Ready(Ok(ping)))
+        self.bound
+            .shared
+            .inbox
+            .pop(&self.inner().memory, Some(cx.waker()))
+            .map_or(Poll::Pending, |ping| Poll::Ready(Ok(ping)))
     }
 
     /// The next echo request, if one has arrived.
     pub fn try_recv(&self) -> Result<Ping> {
-        self.bound.shared.inbox.pop(&self.inner().memory, None).ok_or(Error::WouldBlock)
+        self.bound
+            .shared
+            .inbox
+            .pop(&self.inner().memory, None)
+            .ok_or(Error::WouldBlock)
     }
 
     /// The next echo request.
@@ -244,7 +340,18 @@ impl Pings {
     pub fn reply(&self, ping: &Ping) -> Result<()> {
         let inner = self.inner();
         let mut context = Context::new(inner, inner.time());
-        let echo = Echo { src: Some(ping.dst), dst: ping.src, via: Some(ping.interface), reply: true, id: ping.id, seq: ping.seq, payload: ping.payload.clone(), tos: 0, hop_limit: 64, owner: None };
+        let echo = Echo {
+            src: Some(ping.dst),
+            dst: ping.src,
+            via: Some(ping.interface),
+            reply: true,
+            id: ping.id,
+            seq: ping.seq,
+            payload: ping.payload.clone(),
+            tos: 0,
+            hop_limit: 64,
+            owner: None,
+        };
         let result = icmp::send_echo(&mut context, echo);
         context.finish();
         result
@@ -259,8 +366,15 @@ struct EchoBound {
 impl Drop for EchoBound {
     fn drop(&mut self) {
         let inner = &self.stack.inner;
-        let mut sockets = inner.echoes.sockets.write().unwrap_or_else(PoisonError::into_inner);
-        if sockets.get(&self.shared.id).is_some_and(|current| Arc::ptr_eq(current, &self.shared)) {
+        let mut sockets = inner
+            .echoes
+            .sockets
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if sockets
+            .get(&self.shared.id)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.shared))
+        {
             sockets.remove(&self.shared.id);
         }
         drop(sockets);
@@ -280,7 +394,10 @@ pub struct IcmpSocket {
 
 impl std::fmt::Debug for IcmpSocket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IcmpSocket").field("id", &self.bound.shared.id).field("local", &self.bound.shared.local).finish()
+        f.debug_struct("IcmpSocket")
+            .field("id", &self.bound.shared.id)
+            .field("local", &self.bound.shared.local)
+            .finish()
     }
 }
 
@@ -290,12 +407,34 @@ impl IcmpSocket {
         if local.is_some_and(|addr| inner.config().local_interface(addr).is_none()) {
             return Err(Error::AddressNotAvailable);
         }
-        let first = inner.numbers.lock().unwrap_or_else(PoisonError::into_inner).next_u32() as u16;
-        let mut sockets = inner.echoes.sockets.write().unwrap_or_else(PoisonError::into_inner);
-        let id = (0..=u16::MAX).map(|step| first.wrapping_add(step)).find(|id| !sockets.contains_key(id)).ok_or(Error::LimitReached)?;
-        let shared = Arc::new(EchoShared { id, local, inbox: Inbox::new(RECEIVE_BUFFER), budget: Arc::new(Budget::new(SEND_BUFFER)), hop_limit: AtomicU8::new(64) });
+        let first = inner
+            .numbers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .next_u32() as u16;
+        let mut sockets = inner
+            .echoes
+            .sockets
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let id = (0..=u16::MAX)
+            .map(|step| first.wrapping_add(step))
+            .find(|id| !sockets.contains_key(id))
+            .ok_or(Error::LimitReached)?;
+        let shared = Arc::new(EchoShared {
+            id,
+            local,
+            inbox: Inbox::new(RECEIVE_BUFFER),
+            budget: Arc::new(Budget::new(SEND_BUFFER)),
+            hop_limit: AtomicU8::new(64),
+        });
         sockets.insert(id, shared.clone());
-        Ok(IcmpSocket { bound: Arc::new(EchoBound { stack: stack.clone(), shared }) })
+        Ok(IcmpSocket {
+            bound: Arc::new(EchoBound {
+                stack: stack.clone(),
+                shared,
+            }),
+        })
     }
 
     fn inner(&self) -> &Inner {
@@ -322,7 +461,18 @@ impl IcmpSocket {
         let inner = self.inner();
         let mut context = Context::new(inner, inner.time());
         let owner = Some(Owner::Socket(shared.budget.clone()));
-        let echo = Echo { src: shared.local, dst, via: None, reply: false, id: shared.id, seq, payload, tos: 0, hop_limit: shared.hop_limit.load(Ordering::Relaxed), owner };
+        let echo = Echo {
+            src: shared.local,
+            dst,
+            via: None,
+            reply: false,
+            id: shared.id,
+            seq,
+            payload,
+            tos: 0,
+            hop_limit: shared.hop_limit.load(Ordering::Relaxed),
+            owner,
+        };
         let result = icmp::send_echo(&mut context, echo);
         context.finish();
         result
@@ -330,7 +480,13 @@ impl IcmpSocket {
 
     /// Sends an echo request with the sequence number `seq` and the data `payload` to `dst`,
     /// once the send buffer of the socket has room.
-    pub fn poll_send(&self, cx: &mut TaskContext<'_>, dst: IpAddr, seq: u16, payload: &Bytes) -> Poll<Result<()>> {
+    pub fn poll_send(
+        &self,
+        cx: &mut TaskContext<'_>,
+        dst: IpAddr,
+        seq: u16,
+        payload: &Bytes,
+    ) -> Poll<Result<()>> {
         if !self.bound.shared.budget.wait(cx.waker()) {
             return Poll::Pending;
         }
@@ -353,12 +509,20 @@ impl IcmpSocket {
 
     /// What came back next, when something has.
     pub fn poll_recv(&self, cx: &mut TaskContext<'_>) -> Poll<Result<Reply>> {
-        self.bound.shared.inbox.pop(&self.inner().memory, Some(cx.waker())).map_or(Poll::Pending, |reply| Poll::Ready(Ok(reply)))
+        self.bound
+            .shared
+            .inbox
+            .pop(&self.inner().memory, Some(cx.waker()))
+            .map_or(Poll::Pending, |reply| Poll::Ready(Ok(reply)))
     }
 
     /// What came back next, if something has.
     pub fn try_recv(&self) -> Result<Reply> {
-        self.bound.shared.inbox.pop(&self.inner().memory, None).ok_or(Error::WouldBlock)
+        self.bound
+            .shared
+            .inbox
+            .pop(&self.inner().memory, None)
+            .ok_or(Error::WouldBlock)
     }
 
     /// What came back next.

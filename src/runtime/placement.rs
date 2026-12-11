@@ -1,4 +1,4 @@
-use super::*;
+use super::{Config, io};
 use bbr3_edge_relay::interceptor::{Cpu, core_inventory};
 use std::collections::BTreeMap;
 use windows_sys::Win32::System::{
@@ -49,8 +49,13 @@ pub(super) fn pin(cpu: Option<Cpu>) -> io::Result<()> {
             Reserved: [0; 3],
         };
         // The structure contains a single active CPU from the Windows topology inventory.
-        if unsafe { SetThreadGroupAffinity(GetCurrentThread(), &affinity, std::ptr::null_mut()) }
-            == 0
+        if unsafe {
+            SetThreadGroupAffinity(
+                GetCurrentThread(),
+                &raw const affinity,
+                std::ptr::null_mut(),
+            )
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }

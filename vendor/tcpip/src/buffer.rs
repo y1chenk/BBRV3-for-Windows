@@ -43,7 +43,14 @@ impl Pool {
 
     /// A pool that keeps up to `keep` free blocks of the three sizes.
     pub fn keeping(keep: [usize; 3]) -> Pool {
-        Pool(Arc::new(Shared { free: [Mutex::new(Vec::new()), Mutex::new(Vec::new()), Mutex::new(Vec::new())], keep }))
+        Pool(Arc::new(Shared {
+            free: [
+                Mutex::new(Vec::new()),
+                Mutex::new(Vec::new()),
+                Mutex::new(Vec::new()),
+            ],
+            keep,
+        }))
     }
 
     /// The smallest size of block that holds `len` bytes.
@@ -54,15 +61,27 @@ impl Pool {
     /// Whether `len` bytes that keep `memory` bytes allocated are better copied: the memory
     /// that [`Pool::whole`] gives them is at most half of that.
     pub fn worth_copying(len: usize, memory: usize) -> bool {
-        let copied = if len < CLASSES[0] { len } else { Pool::class_for(len).unwrap_or(len) };
+        let copied = if len < CLASSES[0] {
+            len
+        } else {
+            Pool::class_for(len).unwrap_or(len)
+        };
         copied <= memory / 2
     }
 
     /// An empty block of the size with index `class`.
     fn block_of(&self, class: usize) -> BlockMut {
-        let kept = self.0.free[class].lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let kept = self.0.free[class]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
         let data = kept.unwrap_or_else(|| vec![0u8; CLASSES[class]].into_boxed_slice());
-        BlockMut { data, len: 0, class: Some(class), pool: self.0.clone() }
+        BlockMut {
+            data,
+            len: 0,
+            class: Some(class),
+            pool: self.0.clone(),
+        }
     }
 
     /// An empty block for `len` bytes that are still to come: the largest size they fill. For
@@ -87,7 +106,12 @@ impl Pool {
 
     /// An empty block of exactly `len` bytes, which belongs to no size.
     fn measured(&self, len: usize) -> BlockMut {
-        BlockMut { data: vec![0u8; len].into_boxed_slice(), len: 0, class: None, pool: self.0.clone() }
+        BlockMut {
+            data: vec![0u8; len].into_boxed_slice(),
+            len: 0,
+            class: None,
+            pool: self.0.clone(),
+        }
     }
 
     /// `data` copied into blocks, as few and as full as its length allows.
@@ -99,7 +123,12 @@ impl Pool {
 
     /// How many free blocks of each size the pool holds.
     pub fn free(&self) -> [usize; 3] {
-        [0, 1, 2].map(|class| self.0.free[class].lock().unwrap_or_else(PoisonError::into_inner).len())
+        [0, 1, 2].map(|class| {
+            self.0.free[class]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len()
+        })
     }
 }
 
@@ -146,7 +175,11 @@ impl BlockMut {
 
     /// Counts the first `count` bytes of [`BlockMut::spare`] as written.
     pub fn advance(&mut self, count: usize) {
-        assert!(count <= self.remaining(), "{count} bytes do not fit into the {} that are left", self.remaining());
+        assert!(
+            count <= self.remaining(),
+            "{count} bytes do not fit into the {} that are left",
+            self.remaining()
+        );
         self.len += count;
     }
 
@@ -161,7 +194,12 @@ impl BlockMut {
     /// The block as bytes to share, and the size of the block they keep allocated.
     pub fn freeze(self) -> (Bytes, usize) {
         let size = self.data.len();
-        let filled = Filled { data: Some(self.data), len: self.len, class: self.class, pool: self.pool };
+        let filled = Filled {
+            data: Some(self.data),
+            len: self.len,
+            class: self.class,
+            pool: self.pool,
+        };
         (Bytes::from_owner(filled), size)
     }
 }
@@ -185,8 +223,12 @@ impl AsRef<[u8]> for Filled {
 
 impl Drop for Filled {
     fn drop(&mut self) {
-        let (Some(data), Some(class)) = (self.data.take(), self.class) else { return };
-        let mut free = self.pool.free[class].lock().unwrap_or_else(PoisonError::into_inner);
+        let (Some(data), Some(class)) = (self.data.take(), self.class) else {
+            return;
+        };
+        let mut free = self.pool.free[class]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if free.len() < self.pool.keep[class] {
             free.push(data);
         }
@@ -235,9 +277,16 @@ impl Chunk {
     pub fn split_to(&mut self, at: usize) -> Chunk {
         let len = self.bytes.len();
         assert!(at <= len, "a piece of {len} bytes has no first {at}");
-        let charge = if len == 0 { 0 } else { (u64::from(self.charge) * at as u64 / len as u64) as u32 };
+        let charge = if len == 0 {
+            0
+        } else {
+            (u64::from(self.charge) * at as u64 / len as u64) as u32
+        };
         self.charge -= charge;
-        Chunk { bytes: self.bytes.split_to(at), charge }
+        Chunk {
+            bytes: self.bytes.split_to(at),
+            charge,
+        }
     }
 
     /// Keeps the first `len` bytes and returns what the rest was counted for.
@@ -296,17 +345,30 @@ pub struct Packer<'a> {
 impl<'a> Packer<'a> {
     /// A packer for about `expected` bytes in all; it takes blocks to match.
     pub fn new(pool: &'a Pool, expected: usize) -> Packer<'a> {
-        Packer { pool, expected, blocks: Vec::new() }
+        Packer {
+            pool,
+            expected,
+            blocks: Vec::new(),
+        }
     }
 
     /// Copies `data` and returns where it went and the sum of its bytes.
     pub fn put(&mut self, mut data: &[u8]) -> (Packed, Sum) {
         let mut sum = Sum::ZERO;
-        let mut piece = Packed { block: 0, start: 0, len: data.len() };
+        let mut piece = Packed {
+            block: 0,
+            start: 0,
+            len: data.len(),
+        };
         let mut first = true;
         while !data.is_empty() {
-            if self.blocks.last().is_none_or(|block| block.remaining() == 0) {
-                self.blocks.push(self.pool.block(self.expected.max(data.len())));
+            if self
+                .blocks
+                .last()
+                .is_none_or(|block| block.remaining() == 0)
+            {
+                self.blocks
+                    .push(self.pool.block(self.expected.max(data.len())));
             }
             let index = self.blocks.len() - 1;
             let block = &mut self.blocks[index];
@@ -331,7 +393,9 @@ impl<'a> Packer<'a> {
             let (bytes, size) = block.freeze();
             (bytes, size, used)
         });
-        Packedup { blocks: blocks.collect() }
+        Packedup {
+            blocks: blocks.collect(),
+        }
     }
 }
 
@@ -355,7 +419,11 @@ impl Packedup {
         while left > 0 {
             let (bytes, size, used) = &self.blocks[index];
             let count = left.min(bytes.len() - start);
-            each(Chunk::share(bytes.slice(start..start + count), *size, *used));
+            each(Chunk::share(
+                bytes.slice(start..start + count),
+                *size,
+                *used,
+            ));
             left -= count;
             index += 1;
             start = 0;
@@ -389,7 +457,11 @@ impl Memory {
     }
 
     pub(crate) fn with_policy(limit: u64, bounded_tcp: bool) -> Memory {
-        Memory { used: AtomicU64::new(0), limit: AtomicU64::new(limit), bounded_tcp }
+        Memory {
+            used: AtomicU64::new(0),
+            limit: AtomicU64::new(limit),
+            bounded_tcp,
+        }
     }
 
     pub(crate) fn set_limit(&self, limit: u64) {
@@ -412,7 +484,10 @@ impl Memory {
     /// Counts `bytes` less.
     pub fn release(&self, bytes: u64) {
         let before = self.used.fetch_sub(bytes, Ordering::Relaxed);
-        debug_assert!(before >= bytes, "{bytes} bytes released of {before} counted");
+        debug_assert!(
+            before >= bytes,
+            "{bytes} bytes released of {before} counted"
+        );
     }
 
     /// How many bytes are counted.
@@ -473,9 +548,19 @@ mod tests {
         let (bytes, size) = small.freeze();
         assert_eq!((bytes.len(), size), (700, 700));
         drop(bytes);
-        assert_eq!(pool.free(), [0, 0, 0], "it belongs to no size of the pool and is freed");
+        assert_eq!(
+            pool.free(),
+            [0, 0, 0],
+            "it belongs to no size of the pool and is freed"
+        );
         let chunks = pool.copy(&[7u8; 5000]);
-        assert_eq!(chunks.iter().map(|chunk| (chunk.len(), chunk.charge)).collect::<Vec<_>>(), [(2048, 2048), (2048, 2048), (904, 904)]);
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|chunk| (chunk.len(), chunk.charge))
+                .collect::<Vec<_>>(),
+            [(2048, 2048), (2048, 2048), (904, 904)]
+        );
         assert!(pool.copy(&[]).is_empty());
     }
 
@@ -512,7 +597,11 @@ mod tests {
         let (bytes, size) = large.freeze();
         assert_eq!((bytes.len(), size), (65_575, 65_575));
         drop(bytes);
-        assert_eq!(pool.free(), [0, 0, 0], "it belongs to no size of the pool and is freed");
+        assert_eq!(
+            pool.free(),
+            [0, 0, 0],
+            "it belongs to no size of the pool and is freed"
+        );
     }
 
     #[test]
@@ -534,9 +623,15 @@ mod tests {
 
     #[test]
     fn a_chunk_splits_its_charge_with_its_bytes() {
-        let mut chunk = Chunk { bytes: Bytes::from_static(&[0; 100]), charge: 1_000 };
+        let mut chunk = Chunk {
+            bytes: Bytes::from_static(&[0; 100]),
+            charge: 1_000,
+        };
         let first = chunk.split_to(30);
-        assert_eq!((first.len(), first.charge, chunk.len(), chunk.charge), (30, 300, 70, 700));
+        assert_eq!(
+            (first.len(), first.charge, chunk.len(), chunk.charge),
+            (30, 300, 70, 700)
+        );
         assert_eq!(chunk.truncate(7), 630);
         assert_eq!((chunk.len(), chunk.charge), (7, 70));
         assert_eq!(chunk.truncate(7), 0);

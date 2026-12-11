@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pcap_file::DataLink;
 use pcap_file::pcapng::blocks::enhanced_packet::{EnhancedPacketBlock, EnhancedPacketOption};
-use pcap_file::pcapng::blocks::interface_description::{InterfaceDescriptionBlock, InterfaceDescriptionOption, InterfaceTsResolution};
+use pcap_file::pcapng::blocks::interface_description::{
+    InterfaceDescriptionBlock, InterfaceDescriptionOption, InterfaceTsResolution,
+};
 use pcap_file::pcapng::{PcapNgWriteError, PcapNgWriter};
 
 use crate::capture::{Capture, Captured, Direction};
@@ -33,7 +35,9 @@ pub struct Recorder<W: io::Write> {
 
 impl<W: io::Write> std::fmt::Debug for Recorder<W> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Recorder").field("origin", &self.origin).finish()
+        f.debug_struct("Recorder")
+            .field("origin", &self.origin)
+            .finish()
     }
 }
 
@@ -43,10 +47,16 @@ impl<W: io::Write> Recorder<W> {
     /// zero: the file gives every frame the time of the stack counted from there.
     pub fn new(writer: W, capture: &Capture, origin: Duration) -> io::Result<Recorder<W>> {
         let mut writer = PcapNgWriter::new(writer).map_err(failed)?;
-        let link = if capture.is_ethernet() { DataLink::ETHERNET } else { DataLink::RAW };
+        let link = if capture.is_ethernet() {
+            DataLink::ETHERNET
+        } else {
+            DataLink::RAW
+        };
         let mut interface = InterfaceDescriptionBlock::new(link, 0);
         let nanoseconds = InterfaceTsResolution::new(false, 9).map_err(io::Error::other)?;
-        interface.options.push(InterfaceDescriptionOption::IfTsResol(nanoseconds));
+        interface
+            .options
+            .push(InterfaceDescriptionOption::IfTsResol(nanoseconds));
         writer.write_pcapng_block(interface).map_err(failed)?;
         Ok(Recorder { writer, origin })
     }
@@ -54,7 +64,9 @@ impl<W: io::Write> Recorder<W> {
     /// Begins a file in `writer` for the frames of `capture`, with the time of the stack
     /// laid on the clock on the wall as the two read now.
     pub fn starting_now(writer: W, capture: &Capture) -> io::Result<Recorder<W>> {
-        let wall = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?;
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
         let stack = Duration::from_nanos(capture.stack().inner.time().as_nanos());
         Recorder::new(writer, capture, wall.saturating_sub(stack))
     }

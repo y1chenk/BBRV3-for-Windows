@@ -48,7 +48,11 @@ pub(crate) struct Limiter {
 
 impl Limiter {
     pub fn new(now: Instant) -> Limiter {
-        Limiter { tokens: BURST * 1000, filled: now, last: HashMap::new() }
+        Limiter {
+            tokens: BURST * 1000,
+            filled: now,
+            last: HashMap::new(),
+        }
     }
 
     /// Whether an error may go to `dst` now; if so it counts as sent.
@@ -60,11 +64,16 @@ impl Limiter {
         if self.tokens < 1000 {
             return false;
         }
-        if self.last.get(&dst).is_some_and(|last| now.since(*last) < PER_DESTINATION) {
+        if self
+            .last
+            .get(&dst)
+            .is_some_and(|last| now.since(*last) < PER_DESTINATION)
+        {
             return false;
         }
         if self.last.len() >= DESTINATIONS {
-            self.last.retain(|_, last| now.since(*last) < PER_DESTINATION);
+            self.last
+                .retain(|_, last| now.since(*last) < PER_DESTINATION);
             if self.last.len() >= DESTINATIONS {
                 return false;
             }
@@ -101,7 +110,16 @@ pub(crate) enum Problem {
 /// Whether an address is one that errors can be sent to.
 fn answerable(packet: &Packet<'_>) -> bool {
     match packet.src {
-        IpAddr::V4(src) => !(src.is_unspecified() || src.is_multicast() || src.is_broadcast() || packet.iface.addresses.iter().any(|prefix| prefix.broadcast() == Some(src))),
+        IpAddr::V4(src) => {
+            !(src.is_unspecified()
+                || src.is_multicast()
+                || src.is_broadcast()
+                || packet
+                    .iface
+                    .addresses
+                    .iter()
+                    .any(|prefix| prefix.broadcast() == Some(src)))
+        }
         IpAddr::V6(src) => !(src.is_unspecified() || src.is_multicast()),
     }
 }
@@ -112,8 +130,12 @@ fn is_error(packet: &Packet<'_>) -> bool {
     let payload = packet.payload();
     match (packet.protocol, packet.dst) {
         _ if !first_fragment(packet) => false,
-        (protocol::ICMP, IpAddr::V4(_)) => icmpv4::Message::parse(payload, false).is_ok_and(|message| message.is_error()),
-        (protocol::ICMPV6, IpAddr::V6(_)) => icmpv6::Message::parse(payload).is_ok_and(|message| message.is_error()),
+        (protocol::ICMP, IpAddr::V4(_)) => {
+            icmpv4::Message::parse(payload, false).is_ok_and(|message| message.is_error())
+        }
+        (protocol::ICMPV6, IpAddr::V6(_)) => {
+            icmpv6::Message::parse(payload).is_ok_and(|message| message.is_error())
+        }
         _ => false,
     }
 }
@@ -129,7 +151,13 @@ pub(crate) fn error(context: &mut Context<'_>, packet: &Packet<'_>, problem: Pro
     if !answers(packet, problem) {
         return;
     }
-    let about = About { src: packet.src, dst: packet.dst, port: packet.port, data: packet.data, protocol_at: next_header_at(packet) };
+    let about = About {
+        src: packet.src,
+        dst: packet.dst,
+        port: packet.port,
+        data: packet.data,
+        protocol_at: next_header_at(packet),
+    };
     report(context, &about, problem);
 }
 
@@ -137,8 +165,17 @@ pub(crate) fn error(context: &mut Context<'_>, packet: &Packet<'_>, problem: Pro
 pub(crate) fn answers(packet: &Packet<'_>, problem: Problem) -> bool {
     // A packet that went to many is not answered by all of them, except where the answer is
     // what makes path MTU discovery and option processing work for groups.
-    let to_many = matches!(packet.local, Local::Broadcast | Local::Multicast) || packet.dst.is_multicast();
-    let excepted = packet.dst.is_ipv6() && matches!(problem, Problem::TooBig(_) | Problem::Parameter { code: ipv6::PROBLEM_OPTION, .. });
+    let to_many =
+        matches!(packet.local, Local::Broadcast | Local::Multicast) || packet.dst.is_multicast();
+    let excepted = packet.dst.is_ipv6()
+        && matches!(
+            problem,
+            Problem::TooBig(_)
+                | Problem::Parameter {
+                    code: ipv6::PROBLEM_OPTION,
+                    ..
+                }
+        );
     // Nor is a fragment of IPv4 that is not the first (RFC 1122, section 3.2.2).
     let later_fragment = packet.dst.is_ipv4() && !first_fragment(packet);
     !(to_many && !excepted) && !later_fragment && answerable(packet) && !is_error(packet)
@@ -147,8 +184,21 @@ pub(crate) fn answers(packet: &Packet<'_>, problem: Problem) -> bool {
 /// Tells `src` of `problem` with a packet it sent to `dst`, which arrived on the port `port`
 /// of its interface and of which `quote` is the beginning. The packet itself is gone: whoever
 /// kept its beginning has asked [`answers`] while it was there.
-pub(crate) fn error_quoted(context: &mut Context<'_>, src: IpAddr, dst: IpAddr, port: usize, quote: &[u8], problem: Problem) {
-    let about = About { src, dst, port, data: quote, protocol_at: 6 };
+pub(crate) fn error_quoted(
+    context: &mut Context<'_>,
+    src: IpAddr,
+    dst: IpAddr,
+    port: usize,
+    quote: &[u8],
+    problem: Problem,
+) {
+    let about = About {
+        src,
+        dst,
+        port,
+        data: quote,
+        protocol_at: 6,
+    };
     report(context, &about, problem);
 }
 
@@ -168,7 +218,14 @@ struct About<'a> {
 /// sequence number `seq` was turned away for `problem`. The SYN itself is gone by now: the
 /// error quotes its IP header and the first eight bytes behind it as they must have been,
 /// which is what a host looks at to find the connection the error is about.
-pub(crate) fn error_for_syn(context: &mut Context<'_>, local: SocketAddr, remote: SocketAddr, seq: u32, port: usize, problem: Problem) {
+pub(crate) fn error_for_syn(
+    context: &mut Context<'_>,
+    local: SocketAddr,
+    remote: SocketAddr,
+    seq: u32,
+    port: usize,
+    problem: Problem,
+) {
     let mut data = [0u8; ipv6::HEADER_LEN + 8];
     let ip_len = match (remote.ip(), local.ip()) {
         (IpAddr::V4(src), IpAddr::V4(dst)) => {
@@ -198,13 +255,25 @@ pub(crate) fn error_for_syn(context: &mut Context<'_>, local: SocketAddr, remote
     data[ip_len..ip_len + 2].copy_from_slice(&remote.port().to_be_bytes());
     data[ip_len + 2..ip_len + 4].copy_from_slice(&local.port().to_be_bytes());
     data[ip_len + 4..ip_len + 8].copy_from_slice(&seq.to_be_bytes());
-    let about = About { src: remote.ip(), dst: local.ip(), port, data: &data[..ip_len + 8], protocol_at: 6 };
+    let about = About {
+        src: remote.ip(),
+        dst: local.ip(),
+        port,
+        data: &data[..ip_len + 8],
+        protocol_at: 6,
+    };
     report(context, &about, problem);
 }
 
 /// Sends the error about a packet, if the limits on errors allow one now.
 fn report(context: &mut Context<'_>, packet: &About<'_>, problem: Problem) {
-    if !context.inner.icmp.lock().unwrap_or_else(std::sync::PoisonError::into_inner).allow(context.now, packet.src) {
+    if !context
+        .inner
+        .icmp
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .allow(context.now, packet.src)
+    {
         return context.dropped(DropReason::IcmpRateLimit);
     }
     // The error comes from the address the packet went to when that is one of the stack's.
@@ -213,24 +282,59 @@ fn report(context: &mut Context<'_>, packet: &About<'_>, problem: Problem) {
     let Ok(path) = route(&config, packet.src, own.then_some(packet.dst), None) else {
         return context.dropped(DropReason::NoRoute);
     };
-    let mut egress = Egress::new(packet.src, if packet.dst.is_ipv4() { protocol::ICMP } else { protocol::ICMPV6 });
+    let mut egress = Egress::new(
+        packet.src,
+        if packet.dst.is_ipv4() {
+            protocol::ICMP
+        } else {
+            protocol::ICMPV6
+        },
+    );
     egress.port = packet.port;
     let mut header = [0u8; 8];
     match (path.src, packet.src) {
         (IpAddr::V4(_), IpAddr::V4(_)) => {
             use icmpv4::{Message, time_exceeded, unreachable};
             let message = match problem {
-                Problem::Network => Message::DestinationUnreachable { code: unreachable::NETWORK, mtu: 0 },
-                Problem::Host => Message::DestinationUnreachable { code: unreachable::HOST, mtu: 0 },
-                Problem::Protocol => Message::DestinationUnreachable { code: unreachable::PROTOCOL, mtu: 0 },
-                Problem::Port => Message::DestinationUnreachable { code: unreachable::PORT, mtu: 0 },
-                Problem::Prohibited => Message::DestinationUnreachable { code: unreachable::ADMINISTRATIVELY_PROHIBITED, mtu: 0 },
-                Problem::TooBig(mtu) => Message::DestinationUnreachable { code: unreachable::FRAGMENTATION_NEEDED, mtu: mtu.min(0xffff) as u16 },
-                Problem::Hops => Message::TimeExceeded { code: time_exceeded::HOPS },
-                Problem::Reassembly => Message::TimeExceeded { code: time_exceeded::REASSEMBLY },
-                Problem::Parameter { pointer, .. } => Message::ParameterProblem { code: 0, pointer: pointer.min(0xff) as u8 },
+                Problem::Network => Message::DestinationUnreachable {
+                    code: unreachable::NETWORK,
+                    mtu: 0,
+                },
+                Problem::Host => Message::DestinationUnreachable {
+                    code: unreachable::HOST,
+                    mtu: 0,
+                },
+                Problem::Protocol => Message::DestinationUnreachable {
+                    code: unreachable::PROTOCOL,
+                    mtu: 0,
+                },
+                Problem::Port => Message::DestinationUnreachable {
+                    code: unreachable::PORT,
+                    mtu: 0,
+                },
+                Problem::Prohibited => Message::DestinationUnreachable {
+                    code: unreachable::ADMINISTRATIVELY_PROHIBITED,
+                    mtu: 0,
+                },
+                Problem::TooBig(mtu) => Message::DestinationUnreachable {
+                    code: unreachable::FRAGMENTATION_NEEDED,
+                    mtu: mtu.min(0xffff) as u16,
+                },
+                Problem::Hops => Message::TimeExceeded {
+                    code: time_exceeded::HOPS,
+                },
+                Problem::Reassembly => Message::TimeExceeded {
+                    code: time_exceeded::REASSEMBLY,
+                },
+                Problem::Parameter { pointer, .. } => Message::ParameterProblem {
+                    code: 0,
+                    pointer: pointer.min(0xff) as u8,
+                },
             };
-            let quote = &packet.data[..packet.data.len().min(QUOTE_V4 - crate::wire::ipv4::HEADER_LEN - icmpv4::HEADER_LEN)];
+            let quote = &packet.data[..packet
+                .data
+                .len()
+                .min(QUOTE_V4 - crate::wire::ipv4::HEADER_LEN - icmpv4::HEADER_LEN)];
             message.emit(Sum::ZERO.bytes(quote), &mut header);
             egress.header.extend_from_slice(&header);
             egress.header.extend_from_slice(quote);
@@ -238,25 +342,48 @@ fn report(context: &mut Context<'_>, packet: &About<'_>, problem: Problem) {
         (IpAddr::V6(src), IpAddr::V6(dst)) => {
             use icmpv6::{Message, time_exceeded, unreachable};
             let message = match problem {
-                Problem::Network => Message::DestinationUnreachable { code: unreachable::NO_ROUTE },
-                Problem::Host => Message::DestinationUnreachable { code: unreachable::ADDRESS },
-                Problem::Port => Message::DestinationUnreachable { code: unreachable::PORT },
-                Problem::Prohibited => Message::DestinationUnreachable { code: unreachable::ADMINISTRATIVELY_PROHIBITED },
+                Problem::Network => Message::DestinationUnreachable {
+                    code: unreachable::NO_ROUTE,
+                },
+                Problem::Host => Message::DestinationUnreachable {
+                    code: unreachable::ADDRESS,
+                },
+                Problem::Port => Message::DestinationUnreachable {
+                    code: unreachable::PORT,
+                },
+                Problem::Prohibited => Message::DestinationUnreachable {
+                    code: unreachable::ADMINISTRATIVELY_PROHIBITED,
+                },
                 Problem::TooBig(mtu) => Message::PacketTooBig { mtu },
-                Problem::Hops => Message::TimeExceeded { code: time_exceeded::HOPS },
-                Problem::Reassembly => Message::TimeExceeded { code: time_exceeded::REASSEMBLY },
+                Problem::Hops => Message::TimeExceeded {
+                    code: time_exceeded::HOPS,
+                },
+                Problem::Reassembly => Message::TimeExceeded {
+                    code: time_exceeded::REASSEMBLY,
+                },
                 // Nothing takes the protocol: the next header that names it is the problem.
-                Problem::Protocol => Message::ParameterProblem { code: ipv6::PROBLEM_NEXT_HEADER, pointer: packet.protocol_at },
+                Problem::Protocol => Message::ParameterProblem {
+                    code: ipv6::PROBLEM_NEXT_HEADER,
+                    pointer: packet.protocol_at,
+                },
                 Problem::Parameter { code, pointer } => Message::ParameterProblem { code, pointer },
             };
-            let quote = &packet.data[..packet.data.len().min(ipv6::MIN_MTU - ipv6::HEADER_LEN - icmpv6::HEADER_LEN)];
+            let quote = &packet.data[..packet
+                .data
+                .len()
+                .min(ipv6::MIN_MTU - ipv6::HEADER_LEN - icmpv6::HEADER_LEN)];
             message.emit(src, dst, Sum::ZERO.bytes(quote), quote.len(), &mut header);
             egress.header.extend_from_slice(&header);
             egress.header.extend_from_slice(quote);
         }
         _ => return,
     }
-    context.inner.stats.icmp.errors_sent.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .icmp
+        .errors_sent
+        .fetch_add(1, Ordering::Relaxed);
     if send(context, &path, egress).is_err() {
         context.dropped(DropReason::NoRoute);
     }
@@ -268,7 +395,11 @@ fn next_header_at(packet: &Packet<'_>) -> u32 {
     let data = packet.data;
     let (mut at, mut next, mut named_at) = (ipv6::HEADER_LEN, data[6], 6);
     while at < packet.offset && at + 2 <= data.len() {
-        let len = if next == protocol::FRAGMENT { ipv6::FRAGMENT_LEN } else { (usize::from(data[at + 1]) + 1) * 8 };
+        let len = if next == protocol::FRAGMENT {
+            ipv6::FRAGMENT_LEN
+        } else {
+            (usize::from(data[at + 1]) + 1) * 8
+        };
         next = data[at];
         named_at = at;
         at += len;
@@ -296,12 +427,18 @@ fn echo_reply(context: &mut Context<'_>, packet: &Packet<'_>, id: u16, seq: u16)
     egress.port = packet.port;
     // A request that arrived in fragments is answered in fragments.
     egress.may_fragment = true;
-    egress.mtu = context.inner.path_mtus.get(packet.src, context.now).unwrap_or(0);
+    egress.mtu = context
+        .inner
+        .path_mtus
+        .get(packet.src, context.now)
+        .unwrap_or(0);
     egress.body = packet.keep(context.inner, data);
     let config = context.config.clone();
     // An answer to a link-local address leaves through the interface the request came in on.
     let via = match packet.src {
-        IpAddr::V6(v6) if crate::address::is_link_local_v6(v6) && !packet.iface.is_loopback() => Some(packet.iface.id),
+        IpAddr::V6(v6) if crate::address::is_link_local_v6(v6) && !packet.iface.is_loopback() => {
+            Some(packet.iface.id)
+        }
         _ => None,
     };
     let Ok(path) = route(&config, packet.src, src, via) else {
@@ -309,13 +446,26 @@ fn echo_reply(context: &mut Context<'_>, packet: &Packet<'_>, id: u16, seq: u16)
     };
     let mut header = [0u8; 8];
     match (path.src, packet.src) {
-        (IpAddr::V4(_), IpAddr::V4(_)) => icmpv4::Message::EchoReply { id, seq }.emit(Sum::ZERO.bytes(data), &mut header),
-        (IpAddr::V6(src), IpAddr::V6(dst)) => icmpv6::Message::EchoReply { id, seq }.emit(src, dst, Sum::ZERO.bytes(data), data.len(), &mut header),
+        (IpAddr::V4(_), IpAddr::V4(_)) => {
+            icmpv4::Message::EchoReply { id, seq }.emit(Sum::ZERO.bytes(data), &mut header)
+        }
+        (IpAddr::V6(src), IpAddr::V6(dst)) => icmpv6::Message::EchoReply { id, seq }.emit(
+            src,
+            dst,
+            Sum::ZERO.bytes(data),
+            data.len(),
+            &mut header,
+        ),
         _ => return,
     }
     egress.header = SmallVec::from_slice(&header);
     egress.checksum = Checksum::Valid;
-    context.inner.stats.icmp.echoes_answered.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .icmp
+        .echoes_answered
+        .fetch_add(1, Ordering::Relaxed);
     if send(context, &path, egress).is_err() {
         context.dropped(DropReason::NoRoute);
     }
@@ -341,26 +491,49 @@ pub(crate) struct Echo {
 
 /// Sends an echo request or reply.
 pub(crate) fn send_echo(context: &mut Context<'_>, echo: Echo) -> Result<()> {
-    if echo.src.is_some_and(|src| src.is_ipv4() != echo.dst.is_ipv4()) || echo.dst.is_unspecified() {
+    if echo
+        .src
+        .is_some_and(|src| src.is_ipv4() != echo.dst.is_ipv4())
+        || echo.dst.is_unspecified()
+    {
         return Err(Error::InvalidInput);
     }
     let config = context.config.clone();
     let path = route(&config, echo.dst, echo.src, echo.via)?;
-    let mut egress = Egress::new(echo.dst, if echo.dst.is_ipv4() { protocol::ICMP } else { protocol::ICMPV6 });
+    let mut egress = Egress::new(
+        echo.dst,
+        if echo.dst.is_ipv4() {
+            protocol::ICMP
+        } else {
+            protocol::ICMPV6
+        },
+    );
     egress.tos = echo.tos;
     egress.hop_limit = Some(echo.hop_limit);
     egress.may_fragment = true;
-    egress.mtu = context.inner.path_mtus.get(echo.dst, context.now).unwrap_or(0);
+    egress.mtu = context
+        .inner
+        .path_mtus
+        .get(echo.dst, context.now)
+        .unwrap_or(0);
     egress.owner = echo.owner.filter(|_| !path.interface.is_loopback());
     let (id, seq, data) = (echo.id, echo.seq, &echo.payload);
     let mut header = [0u8; 8];
     match (path.src, echo.dst) {
         (IpAddr::V4(_), IpAddr::V4(_)) => {
-            let message = if echo.reply { icmpv4::Message::EchoReply { id, seq } } else { icmpv4::Message::EchoRequest { id, seq } };
+            let message = if echo.reply {
+                icmpv4::Message::EchoReply { id, seq }
+            } else {
+                icmpv4::Message::EchoRequest { id, seq }
+            };
             message.emit(Sum::ZERO.bytes(data), &mut header);
         }
         (IpAddr::V6(src), IpAddr::V6(dst)) => {
-            let message = if echo.reply { icmpv6::Message::EchoReply { id, seq } } else { icmpv6::Message::EchoRequest { id, seq } };
+            let message = if echo.reply {
+                icmpv6::Message::EchoReply { id, seq }
+            } else {
+                icmpv6::Message::EchoRequest { id, seq }
+            };
             message.emit(src, dst, Sum::ZERO.bytes(data), data.len(), &mut header);
         }
         _ => return Err(Error::InvalidInput),
@@ -375,11 +548,15 @@ pub(crate) fn send_echo(context: &mut Context<'_>, echo: Echo) -> Result<()> {
 fn ends(quote: &[u8]) -> Option<(IpAddr, IpAddr)> {
     match quote.first()? >> 4 {
         4 if quote.len() >= ipv4::HEADER_LEN => {
-            let address = |at: usize| IpAddr::from(<[u8; 4]>::try_from(&quote[at..at + 4]).expect("four bytes"));
+            let address = |at: usize| {
+                IpAddr::from(<[u8; 4]>::try_from(&quote[at..at + 4]).expect("four bytes"))
+            };
             Some((address(12), address(16)))
         }
         6 if quote.len() >= ipv6::HEADER_LEN => {
-            let address = |at: usize| IpAddr::from(<[u8; 16]>::try_from(&quote[at..at + 16]).expect("sixteen bytes"));
+            let address = |at: usize| {
+                IpAddr::from(<[u8; 16]>::try_from(&quote[at..at + 16]).expect("sixteen bytes"))
+            };
             Some((address(8), address(24)))
         }
         _ => None,
@@ -395,7 +572,10 @@ fn quoted(quote: &[u8]) -> Option<(u8, IpAddr, IpAddr, &[u8], usize)> {
     match (src, dst) {
         (IpAddr::V4(_), _) => {
             let header = usize::from(quote[0] & 0x0f) * 4;
-            if header < ipv4::HEADER_LEN || quote.len() < header || u16::from_be_bytes([quote[6], quote[7]]) & 0x1fff != 0 {
+            if header < ipv4::HEADER_LEN
+                || quote.len() < header
+                || u16::from_be_bytes([quote[6], quote[7]]) & 0x1fff != 0
+            {
                 return None;
             }
             Some((quote[9], src, dst, &quote[header..], length(2)))
@@ -403,8 +583,16 @@ fn quoted(quote: &[u8]) -> Option<(u8, IpAddr, IpAddr, &[u8], usize)> {
         (IpAddr::V6(v6_src), IpAddr::V6(v6_dst)) => {
             // The extension headers, as far as the quote holds them.
             let held = ipv6::Header::new(v6_src, v6_dst, quote[6], quote.len() - ipv6::HEADER_LEN);
-            let upper = ipv6::walk(quote, &held).ok().filter(|upper| upper.fragment.is_none_or(|fragment| fragment.offset == 0))?;
-            Some((upper.protocol, src, dst, &quote[upper.offset..], ipv6::HEADER_LEN + length(4)))
+            let upper = ipv6::walk(quote, &held)
+                .ok()
+                .filter(|upper| upper.fragment.is_none_or(|fragment| fragment.offset == 0))?;
+            Some((
+                upper.protocol,
+                src,
+                dst,
+                &quote[upper.offset..],
+                ipv6::HEADER_LEN + length(4),
+            ))
         }
         _ => None,
     }
@@ -416,7 +604,12 @@ fn quoted(quote: &[u8]) -> Option<(u8, IpAddr, IpAddr, &[u8], usize)> {
 /// back.
 fn to_transport(context: &mut Context<'_>, error: &Packet<'_>, quote: &[u8], signal: Signal) {
     if signalled(context, (error.src, error.hop_limit), quote, signal) {
-        context.inner.stats.icmp.errors_received.fetch_add(1, Ordering::Relaxed);
+        context
+            .inner
+            .stats
+            .icmp
+            .errors_received
+            .fetch_add(1, Ordering::Relaxed);
     } else {
         context.dropped(DropReason::IcmpUnmatched);
     }
@@ -427,10 +620,17 @@ fn to_transport(context: &mut Context<'_>, error: &Packet<'_>, quote: &[u8], sig
 /// itself is reported to the connection or socket that sent it; one that was passed on for
 /// another host, to that host if it may be told, through the port `port`.
 pub(crate) fn undeliverable(context: &mut Context<'_>, port: usize, quote: &[u8], sender: Sender) {
-    let Some((src, dst)) = ends(quote) else { return };
+    let Some((src, dst)) = ends(quote) else {
+        return;
+    };
     match sender {
         Sender::Stack => {
-            signalled(context, (src, 64), quote, Signal::Soft(Error::HostUnreachable));
+            signalled(
+                context,
+                (src, 64),
+                quote,
+                Signal::Soft(Error::HostUnreachable),
+            );
         }
         Sender::Other { told: true } => error_quoted(context, src, dst, port, quote, Problem::Host),
         Sender::Other { told: false } => {}
@@ -452,13 +652,22 @@ fn signalled(context: &mut Context<'_>, from: (IpAddr, u8), quote: &[u8], signal
         let (local, remote) = (SocketAddr::new(src, word(0)), SocketAddr::new(dst, word(2)));
         match (protocol, src) {
             (protocol::TCP, _) => {
-                let seq = u32::from_be_bytes([transport[4], transport[5], transport[6], transport[7]]);
+                let seq =
+                    u32::from_be_bytes([transport[4], transport[5], transport[6], transport[7]]);
                 demux::error(context, Tuple { local, remote }, seq, signal)
             }
             (protocol::UDP, _) => udp::error(context, local, remote, signal),
             // An echo request: its identifier and sequence number follow its checksum.
-            (protocol::ICMP, IpAddr::V4(_)) if transport[0] == ECHO_REQUEST_V4 => context.inner.echoes.error(context, from, src, word(4), word(6), signal),
-            (protocol::ICMPV6, IpAddr::V6(_)) if transport[0] == icmpv6::kind::ECHO_REQUEST => context.inner.echoes.error(context, from, src, word(4), word(6), signal),
+            (protocol::ICMP, IpAddr::V4(_)) if transport[0] == ECHO_REQUEST_V4 => context
+                .inner
+                .echoes
+                .error(context, from, src, word(4), word(6), signal),
+            (protocol::ICMPV6, IpAddr::V6(_)) if transport[0] == icmpv6::kind::ECHO_REQUEST => {
+                context
+                    .inner
+                    .echoes
+                    .error(context, from, src, word(4), word(6), signal)
+            }
             _ => false,
         }
     })
@@ -471,32 +680,64 @@ pub(crate) fn input_v4(context: &mut Context<'_>, packet: &Packet<'_>) {
         Err(crate::wire::Error::Checksum) => return context.dropped(DropReason::TransportChecksum),
         Err(_) => return context.dropped(DropReason::TransportHeader),
     };
-    context.inner.stats.icmp.received.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .icmp
+        .received
+        .fetch_add(1, Ordering::Relaxed);
     let echoes = &context.inner.echoes;
     match message {
-        icmpv4::Message::EchoRequest { id, seq } if packet.local == Local::Unicast => echo_reply(context, packet, id, seq),
+        icmpv4::Message::EchoRequest { id, seq } if packet.local == Local::Unicast => {
+            echo_reply(context, packet, id, seq)
+        }
         // One for another host is the application's to answer.
-        icmpv4::Message::EchoRequest { id, seq } if packet.local == Local::Any && echoes.request(context, packet, id, seq) => {}
+        icmpv4::Message::EchoRequest { id, seq }
+            if packet.local == Local::Any && echoes.request(context, packet, id, seq) => {}
         icmpv4::Message::EchoReply { id, seq } if echoes.reply(context, packet, id, seq) => {}
         // An echo request that went to many is left unanswered, as hosts commonly do.
-        icmpv4::Message::EchoRequest { .. } | icmpv4::Message::EchoReply { .. } => context.dropped(DropReason::NoSocket),
+        icmpv4::Message::EchoRequest { .. } | icmpv4::Message::EchoReply { .. } => {
+            context.dropped(DropReason::NoSocket)
+        }
         icmpv4::Message::DestinationUnreachable { code, mtu } => {
             use icmpv4::unreachable;
             let signal = match code {
-                unreachable::FRAGMENTATION_NEEDED => Signal::TooBig { mtu: usize::from(mtu), packet: 0 },
+                unreachable::FRAGMENTATION_NEEDED => Signal::TooBig {
+                    mtu: usize::from(mtu),
+                    packet: 0,
+                },
                 unreachable::PROTOCOL | unreachable::PORT => Signal::Refused,
                 // The network cannot be reached, is unknown, or is closed to this host.
                 unreachable::NETWORK | 6 | 9 | 11 => Signal::Soft(Error::NetworkUnreachable),
                 _ => Signal::Soft(Error::HostUnreachable),
             };
-            to_transport(context, packet, &packet.payload()[icmpv4::HEADER_LEN..], signal);
+            to_transport(
+                context,
+                packet,
+                &packet.payload()[icmpv4::HEADER_LEN..],
+                signal,
+            );
         }
-        icmpv4::Message::TimeExceeded { code: icmpv4::time_exceeded::HOPS } => to_transport(context, packet, &packet.payload()[icmpv4::HEADER_LEN..], Signal::HopsExceeded),
+        icmpv4::Message::TimeExceeded {
+            code: icmpv4::time_exceeded::HOPS,
+        } => to_transport(
+            context,
+            packet,
+            &packet.payload()[icmpv4::HEADER_LEN..],
+            Signal::HopsExceeded,
+        ),
         icmpv4::Message::TimeExceeded { .. } | icmpv4::Message::ParameterProblem { .. } => {
-            to_transport(context, packet, &packet.payload()[icmpv4::HEADER_LEN..], Signal::Soft(Error::HostUnreachable));
+            to_transport(
+                context,
+                packet,
+                &packet.payload()[icmpv4::HEADER_LEN..],
+                Signal::Soft(Error::HostUnreachable),
+            );
         }
         // Source quench is among these: it is passed over without a word (RFC 6633).
-        icmpv4::Message::Redirect { .. } | icmpv4::Message::Other { .. } => context.dropped(DropReason::IcmpIgnored),
+        icmpv4::Message::Redirect { .. } | icmpv4::Message::Other { .. } => {
+            context.dropped(DropReason::IcmpIgnored)
+        }
     }
 }
 
@@ -517,7 +758,9 @@ fn neighbor_discovery(context: &mut Context<'_>, packet: &Packet<'_>) {
 
 /// Takes an ICMPv6 message that arrived for the stack.
 pub(crate) fn input_v6(context: &mut Context<'_>, packet: &Packet<'_>) {
-    let (IpAddr::V6(src), IpAddr::V6(dst)) = (packet.src, packet.dst) else { return };
+    let (IpAddr::V6(src), IpAddr::V6(dst)) = (packet.src, packet.dst) else {
+        return;
+    };
     let payload = packet.payload();
     let message = match icmpv6::Message::parse(payload) {
         Ok(message) => message,
@@ -526,20 +769,35 @@ pub(crate) fn input_v6(context: &mut Context<'_>, packet: &Packet<'_>) {
     if !checksum_ok(packet, || icmpv6::verify(src, dst, payload)) {
         return context.dropped(DropReason::TransportChecksum);
     }
-    context.inner.stats.icmp.received.fetch_add(1, Ordering::Relaxed);
+    context
+        .inner
+        .stats
+        .icmp
+        .received
+        .fetch_add(1, Ordering::Relaxed);
     if (icmpv6::kind::ROUTER_SOLICIT..=icmpv6::kind::REDIRECT).contains(&payload[0]) {
         return neighbor_discovery(context, packet);
     }
-    if matches!(payload[0], icmpv6::kind::MLD_QUERY | icmpv6::kind::MLD_REPORT | icmpv6::kind::MLD_DONE | icmpv6::kind::MLD2_REPORT) {
+    if matches!(
+        payload[0],
+        icmpv6::kind::MLD_QUERY
+            | icmpv6::kind::MLD_REPORT
+            | icmpv6::kind::MLD_DONE
+            | icmpv6::kind::MLD2_REPORT
+    ) {
         return crate::link::group::mld_input(context, packet);
     }
     let echoes = &context.inner.echoes;
     match message {
-        icmpv6::Message::EchoRequest { id, seq } if packet.local != Local::Any => echo_reply(context, packet, id, seq),
+        icmpv6::Message::EchoRequest { id, seq } if packet.local != Local::Any => {
+            echo_reply(context, packet, id, seq)
+        }
         // One for another host is the application's to answer.
         icmpv6::Message::EchoRequest { id, seq } if echoes.request(context, packet, id, seq) => {}
         icmpv6::Message::EchoReply { id, seq } if echoes.reply(context, packet, id, seq) => {}
-        icmpv6::Message::EchoRequest { .. } | icmpv6::Message::EchoReply { .. } => context.dropped(DropReason::NoSocket),
+        icmpv6::Message::EchoRequest { .. } | icmpv6::Message::EchoReply { .. } => {
+            context.dropped(DropReason::NoSocket)
+        }
         icmpv6::Message::DestinationUnreachable { code } => {
             let signal = match code {
                 icmpv6::unreachable::PORT => Signal::Refused,
@@ -548,10 +806,30 @@ pub(crate) fn input_v6(context: &mut Context<'_>, packet: &Packet<'_>) {
             };
             to_transport(context, packet, &payload[icmpv6::HEADER_LEN..], signal);
         }
-        icmpv6::Message::PacketTooBig { mtu } => to_transport(context, packet, &payload[icmpv6::HEADER_LEN..], Signal::TooBig { mtu: mtu as usize, packet: 0 }),
-        icmpv6::Message::TimeExceeded { code: icmpv6::time_exceeded::HOPS } => to_transport(context, packet, &payload[icmpv6::HEADER_LEN..], Signal::HopsExceeded),
+        icmpv6::Message::PacketTooBig { mtu } => to_transport(
+            context,
+            packet,
+            &payload[icmpv6::HEADER_LEN..],
+            Signal::TooBig {
+                mtu: mtu as usize,
+                packet: 0,
+            },
+        ),
+        icmpv6::Message::TimeExceeded {
+            code: icmpv6::time_exceeded::HOPS,
+        } => to_transport(
+            context,
+            packet,
+            &payload[icmpv6::HEADER_LEN..],
+            Signal::HopsExceeded,
+        ),
         icmpv6::Message::TimeExceeded { .. } | icmpv6::Message::ParameterProblem { .. } => {
-            to_transport(context, packet, &payload[icmpv6::HEADER_LEN..], Signal::Soft(Error::HostUnreachable));
+            to_transport(
+                context,
+                packet,
+                &payload[icmpv6::HEADER_LEN..],
+                Signal::Soft(Error::HostUnreachable),
+            );
         }
         icmpv6::Message::Other { .. } => context.dropped(DropReason::IcmpIgnored),
     }
@@ -566,15 +844,24 @@ mod tests {
         let start = Instant::from_secs(10);
         let mut limiter = Limiter::new(start);
         let addr = |index: u32| IpAddr::from(index.to_be_bytes());
-        let sent = (0..200).filter(|index| limiter.allow(start, addr(*index))).count();
-        assert_eq!(sent, BURST as usize, "a burst, then nothing more at the same moment");
+        let sent = (0..200)
+            .filter(|index| limiter.allow(start, addr(*index)))
+            .count();
+        assert_eq!(
+            sent, BURST as usize,
+            "a burst, then nothing more at the same moment"
+        );
         // Ten milliseconds bring ten more.
         let later = start + Duration::from_millis(10);
-        let sent = (200..400).filter(|index| limiter.allow(later, addr(*index))).count();
+        let sent = (200..400)
+            .filter(|index| limiter.allow(later, addr(*index)))
+            .count();
         assert_eq!(sent, 10);
         // A long quiet time brings no more than a burst.
         let much_later = later + Duration::from_secs(60);
-        let sent = (400..600).filter(|index| limiter.allow(much_later, addr(*index))).count();
+        let sent = (400..600)
+            .filter(|index| limiter.allow(much_later, addr(*index)))
+            .count();
         assert_eq!(sent, BURST as usize);
     }
 
@@ -586,7 +873,10 @@ mod tests {
         assert!(limiter.allow(start, dst));
         assert!(!limiter.allow(start + Duration::from_millis(999), dst));
         assert!(limiter.allow(start + Duration::from_millis(1000), dst));
-        assert!(limiter.allow(start + Duration::from_millis(1000), IpAddr::from([10, 0, 0, 2])));
+        assert!(limiter.allow(
+            start + Duration::from_millis(1000),
+            IpAddr::from([10, 0, 0, 2])
+        ));
     }
 
     #[test]
@@ -596,7 +886,10 @@ mod tests {
         let mut now = start;
         for index in 0..(DESTINATIONS as u32 * 3) {
             now += Duration::from_millis(2);
-            assert!(limiter.allow(now, IpAddr::from(index.to_be_bytes())), "address {index}");
+            assert!(
+                limiter.allow(now, IpAddr::from(index.to_be_bytes())),
+                "address {index}"
+            );
             assert!(limiter.last.len() <= DESTINATIONS);
         }
     }

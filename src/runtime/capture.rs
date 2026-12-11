@@ -1,11 +1,14 @@
-use super::*;
+use super::{
+    Address, Arc, CaptureBatch, CompiledRuleSet, Driver, Egress, IpInterval, Rc, Sender, TxBatch,
+    WorkerShard, io, thread,
+};
 use std::cell::RefCell;
 use windivert::NetworkRxWait;
 
 pub(super) enum Event {
-    Batch(IpAddr, CaptureBatch),
-    Failed(IpAddr, io::Error),
-    Targets(Arc<BTreeSet<IpAddr>>),
+    Batch(IpInterval, CaptureBatch),
+    Failed(IpInterval, io::Error),
+    Rules(Arc<CompiledRuleSet>),
     Stop,
 }
 
@@ -39,7 +42,7 @@ pub(super) struct Reader {
     pub reserved: usize,
 }
 impl Reader {
-    pub fn open(worker: &WorkerShard, peer: IpAddr) -> io::Result<Self> {
+    pub fn open(worker: &WorkerShard, interval: IpInterval) -> io::Result<Self> {
         let cfg = &worker.config.runtime;
         let reserved = CaptureBatch::reserved_bytes(cfg.batch_packets)? * cfg.capture_pool_slots
             + TxBatch::reserved_bytes(cfg.batch_packets)?;
@@ -54,19 +57,19 @@ impl Reader {
         }
         let tx = TxBatch::new(cfg.batch_packets)?;
         let mut wait = NetworkRxWait::new()?;
-        let input = Driver::open_shard(peer, worker.id, worker.count)?;
+        let input = Driver::open_interval_shard(interval, worker.id, worker.count)?;
         let driver = Arc::clone(&input);
         let events = worker.events.clone();
         let join = thread::Builder::new()
-            .name(format!("rx-{peer}-{}", worker.id))
+            .name(format!("rx-{}-{}", interval.start, worker.id))
             .spawn(move || {
                 while let Ok(mut batch) = free.recv() {
                     if let Err(error) = input.receive_batch(&mut batch, &mut wait) {
-                        let _ = events.send(Event::Failed(peer, error));
+                        let _ = events.send(Event::Failed(interval, error));
                         break;
                     }
                     // Backpressure holds the entire completed slab until its receiver has room.
-                    if events.send(Event::Batch(peer, batch)).is_err() {
+                    if events.send(Event::Batch(interval, batch)).is_err() {
                         break;
                     }
                 }

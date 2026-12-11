@@ -91,8 +91,16 @@ impl Options {
                     });
                 }
                 (DNS, len) if len >= 24 && len % 16 == 8 => {
-                    let servers = option[8..].as_chunks::<16>().0.iter().map(|server| get_v6(server, 0)).collect();
-                    options.dns.push(DnsServers { lifetime: get32(option, 4), servers });
+                    let servers = option[8..]
+                        .as_chunks::<16>()
+                        .0
+                        .iter()
+                        .map(|server| get_v6(server, 0))
+                        .collect();
+                    options.dns.push(DnsServers {
+                        lifetime: get32(option, 4),
+                        servers,
+                    });
                 }
                 _ => {}
             }
@@ -124,7 +132,10 @@ impl Options {
         }
         for announced in &self.dns {
             let count = announced.servers.len();
-            assert!((1..=127).contains(&count), "{count} servers do not make one option");
+            assert!(
+                (1..=127).contains(&count),
+                "{count} servers do not make one option"
+            );
             out.extend_from_slice(&[DNS, 1 + 2 * count as u8, 0, 0]);
             out.extend_from_slice(&announced.lifetime.to_be_bytes());
             for server in &announced.servers {
@@ -200,7 +211,9 @@ impl Message {
             return Err(Error::Malformed);
         }
         Ok(Some(match message[0] {
-            kind::ROUTER_SOLICIT => Message::RouterSolicit { options: Options::parse(&message[8..])? },
+            kind::ROUTER_SOLICIT => Message::RouterSolicit {
+                options: Options::parse(&message[8..])?,
+            },
             kind::ROUTER_ADVERT => {
                 need(message, 16)?;
                 Message::RouterAdvert {
@@ -223,7 +236,13 @@ impl Message {
                 if kind == kind::NEIGHBOR_SOLICIT {
                     Message::NeighborSolicit { target, options }
                 } else {
-                    Message::NeighborAdvert { router: message[4] & 0x80 != 0, solicited: message[4] & 0x40 != 0, overriding: message[4] & 0x20 != 0, target, options }
+                    Message::NeighborAdvert {
+                        router: message[4] & 0x80 != 0,
+                        solicited: message[4] & 0x40 != 0,
+                        overriding: message[4] & 0x20 != 0,
+                        target,
+                        options,
+                    }
                 }
             }
         }))
@@ -236,7 +255,15 @@ impl Message {
                 out.extend_from_slice(&[kind::ROUTER_SOLICIT, 0, 0, 0, 0, 0, 0, 0]);
                 options.emit(out);
             }
-            Message::RouterAdvert { hop_limit, managed, other, lifetime, reachable_time, retransmit_time, options } => {
+            Message::RouterAdvert {
+                hop_limit,
+                managed,
+                other,
+                lifetime,
+                reachable_time,
+                retransmit_time,
+                options,
+            } => {
                 let flags = u8::from(*managed) << 7 | u8::from(*other) << 6;
                 out.extend_from_slice(&[kind::ROUTER_ADVERT, 0, 0, 0, *hop_limit, flags]);
                 out.extend_from_slice(&lifetime.to_be_bytes());
@@ -249,8 +276,15 @@ impl Message {
                 out.extend_from_slice(&target.octets());
                 options.emit(out);
             }
-            Message::NeighborAdvert { router, solicited, overriding, target, options } => {
-                let flags = u8::from(*router) << 7 | u8::from(*solicited) << 6 | u8::from(*overriding) << 5;
+            Message::NeighborAdvert {
+                router,
+                solicited,
+                overriding,
+                target,
+                options,
+            } => {
+                let flags =
+                    u8::from(*router) << 7 | u8::from(*solicited) << 6 | u8::from(*overriding) << 5;
                 out.extend_from_slice(&[kind::NEIGHBOR_ADVERT, 0, 0, 0, flags, 0, 0, 0]);
                 out.extend_from_slice(&target.octets());
                 options.emit(out);
@@ -262,7 +296,16 @@ impl Message {
 /// The group that solicitations for `address` go to (RFC 4291, section 2.7.1).
 pub fn solicited_node(address: Ipv6Addr) -> Ipv6Addr {
     let octets = address.octets();
-    Ipv6Addr::new(0xff02, 0, 0, 0, 0, 1, 0xff00 | u16::from(octets[13]), u16::from(octets[14]) << 8 | u16::from(octets[15]))
+    Ipv6Addr::new(
+        0xff02,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0xff00 | u16::from(octets[13]),
+        u16::from(octets[14]) << 8 | u16::from(octets[15]),
+    )
 }
 
 #[cfg(test)]
@@ -274,12 +317,22 @@ mod tests {
     #[test]
     fn a_captured_solicitation_reads_field_by_field() {
         let mut bytes = vec![135, 0, 0xaa, 0xbb, 0, 0, 0, 0];
-        bytes.extend_from_slice(&"fe80::5054:ff:fe12:3456".parse::<Ipv6Addr>().unwrap().octets());
+        bytes.extend_from_slice(
+            &"fe80::5054:ff:fe12:3456"
+                .parse::<Ipv6Addr>()
+                .unwrap()
+                .octets(),
+        );
         bytes.extend_from_slice(&[1, 1, 0x52, 0x54, 0, 0xaa, 0xbb, 0xcc]);
         let message = Message::parse(&bytes).unwrap().unwrap();
-        let Message::NeighborSolicit { target, options } = &message else { panic!("{message:?}") };
+        let Message::NeighborSolicit { target, options } = &message else {
+            panic!("{message:?}")
+        };
         assert_eq!(target.to_string(), "fe80::5054:ff:fe12:3456");
-        assert_eq!(options.source_link.unwrap().to_string(), "52:54:00:aa:bb:cc");
+        assert_eq!(
+            options.source_link.unwrap().to_string(),
+            "52:54:00:aa:bb:cc"
+        );
         let mut out = Vec::new();
         message.emit(&mut out);
         bytes[2] = 0;
@@ -290,12 +343,39 @@ mod tests {
 
     #[test]
     fn a_router_advertisement_carries_what_a_link_needs() {
-        let mut options = Options { source_link: Some(Address([2, 0, 0, 0, 0, 1])), mtu: Some(1400), ..Options::default() };
-        options.prefixes.push(PrefixInformation { prefix: "fd00:1::".parse().unwrap(), prefix_len: 64, on_link: true, autonomous: true, valid_lifetime: 86_400, preferred_lifetime: 14_400 });
-        options.dns.push(DnsServers { lifetime: 600, servers: ["fd00:1::53".parse().unwrap(), "fd00:1::54".parse().unwrap()].into_iter().collect() });
+        let mut options = Options {
+            source_link: Some(Address([2, 0, 0, 0, 0, 1])),
+            mtu: Some(1400),
+            ..Options::default()
+        };
+        options.prefixes.push(PrefixInformation {
+            prefix: "fd00:1::".parse().unwrap(),
+            prefix_len: 64,
+            on_link: true,
+            autonomous: true,
+            valid_lifetime: 86_400,
+            preferred_lifetime: 14_400,
+        });
+        options.dns.push(DnsServers {
+            lifetime: 600,
+            servers: ["fd00:1::53".parse().unwrap(), "fd00:1::54".parse().unwrap()]
+                .into_iter()
+                .collect(),
+        });
         // Another option with servers for another time.
-        options.dns.push(DnsServers { lifetime: 60, servers: ["fd00:1::55".parse().unwrap()].into_iter().collect() });
-        let message = Message::RouterAdvert { hop_limit: 64, managed: false, other: true, lifetime: 1800, reachable_time: 30_000, retransmit_time: 1_000, options };
+        options.dns.push(DnsServers {
+            lifetime: 60,
+            servers: ["fd00:1::55".parse().unwrap()].into_iter().collect(),
+        });
+        let message = Message::RouterAdvert {
+            hop_limit: 64,
+            managed: false,
+            other: true,
+            lifetime: 1800,
+            reachable_time: 30_000,
+            retransmit_time: 1_000,
+            options,
+        };
         let mut out = Vec::new();
         message.emit(&mut out);
         assert_eq!(out.len(), 16 + 8 + 8 + 32 + 40 + 24);
@@ -317,44 +397,136 @@ mod tests {
         assert_eq!(Message::parse(&coded), Err(Error::Malformed));
         let mut group = solicit.clone();
         group[8] = 0xff;
-        assert_eq!(Message::parse(&group), Err(Error::Malformed), "a target that is a group");
+        assert_eq!(
+            Message::parse(&group),
+            Err(Error::Malformed),
+            "a target that is a group"
+        );
         let mut empty = solicit.clone();
         empty.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(Message::parse(&empty), Err(Error::Malformed), "an option of length zero");
+        assert_eq!(
+            Message::parse(&empty),
+            Err(Error::Malformed),
+            "an option of length zero"
+        );
         let mut cut = solicit.clone();
         cut.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(Message::parse(&cut), Err(Error::Truncated), "an option longer than the message");
+        assert_eq!(
+            Message::parse(&cut),
+            Err(Error::Truncated),
+            "an option longer than the message"
+        );
         let mut unknown = solicit.clone();
         unknown.extend_from_slice(&[14, 1, 1, 2, 3, 4, 5, 6]);
-        assert!(Message::parse(&unknown).unwrap().is_some(), "an option of an unknown kind is passed over");
+        assert!(
+            Message::parse(&unknown).unwrap().is_some(),
+            "an option of an unknown kind is passed over"
+        );
         assert_eq!(Message::parse(&[137, 0, 0, 0, 0, 0, 0, 0]), Ok(None));
         assert_eq!(Message::parse(&[128, 0, 0, 0, 0, 0, 0, 0]), Ok(None));
-        assert_eq!(Message::parse(&[134, 0, 0, 0, 0, 0, 0, 0]), Err(Error::Truncated));
+        assert_eq!(
+            Message::parse(&[134, 0, 0, 0, 0, 0, 0, 0]),
+            Err(Error::Truncated)
+        );
     }
 
     fn options() -> impl Strategy<Value = Options> {
-        let prefix = (any::<u128>(), 0u8..=128, any::<bool>(), any::<bool>(), any::<u32>(), any::<u32>()).prop_map(|(prefix, prefix_len, on_link, autonomous, valid_lifetime, preferred_lifetime)| {
-            PrefixInformation { prefix: Ipv6Addr::from(prefix), prefix_len, on_link, autonomous, valid_lifetime, preferred_lifetime }
-        });
-        let dns = (any::<u32>(), prop::collection::vec(any::<u128>(), 1..3)).prop_map(|(lifetime, servers)| DnsServers { lifetime, servers: servers.into_iter().map(Ipv6Addr::from).collect() });
-        (any::<Option<[u8; 6]>>(), any::<Option<[u8; 6]>>(), any::<Option<u32>>(), prop::collection::vec(prefix, 0..3), prop::collection::vec(dns, 0..3)).prop_map(|(source, target, mtu, prefixes, dns)| Options {
-            source_link: source.map(Address),
-            target_link: target.map(Address),
-            mtu,
-            prefixes: prefixes.into_iter().collect(),
-            dns: dns.into_iter().collect(),
-        })
+        let prefix = (
+            any::<u128>(),
+            0u8..=128,
+            any::<bool>(),
+            any::<bool>(),
+            any::<u32>(),
+            any::<u32>(),
+        )
+            .prop_map(
+                |(prefix, prefix_len, on_link, autonomous, valid_lifetime, preferred_lifetime)| {
+                    PrefixInformation {
+                        prefix: Ipv6Addr::from(prefix),
+                        prefix_len,
+                        on_link,
+                        autonomous,
+                        valid_lifetime,
+                        preferred_lifetime,
+                    }
+                },
+            );
+        let dns = (any::<u32>(), prop::collection::vec(any::<u128>(), 1..3)).prop_map(
+            |(lifetime, servers)| DnsServers {
+                lifetime,
+                servers: servers.into_iter().map(Ipv6Addr::from).collect(),
+            },
+        );
+        (
+            any::<Option<[u8; 6]>>(),
+            any::<Option<[u8; 6]>>(),
+            any::<Option<u32>>(),
+            prop::collection::vec(prefix, 0..3),
+            prop::collection::vec(dns, 0..3),
+        )
+            .prop_map(|(source, target, mtu, prefixes, dns)| Options {
+                source_link: source.map(Address),
+                target_link: target.map(Address),
+                mtu,
+                prefixes: prefixes.into_iter().collect(),
+                dns: dns.into_iter().collect(),
+            })
     }
 
     fn message() -> impl Strategy<Value = Message> {
-        let unicast = any::<u128>().prop_map(Ipv6Addr::from).prop_filter("not a group", |address| !address.is_multicast());
+        let unicast = any::<u128>()
+            .prop_map(Ipv6Addr::from)
+            .prop_filter("not a group", |address| !address.is_multicast());
         prop_oneof![
             options().prop_map(|options| Message::RouterSolicit { options }),
-            (any::<u8>(), any::<bool>(), any::<bool>(), any::<u16>(), any::<u32>(), any::<u32>(), options()).prop_map(|(hop_limit, managed, other, lifetime, reachable_time, retransmit_time, options)| {
-                Message::RouterAdvert { hop_limit, managed, other, lifetime, reachable_time, retransmit_time, options }
-            }),
-            (unicast.clone(), options()).prop_map(|(target, options)| Message::NeighborSolicit { target, options }),
-            (any::<bool>(), any::<bool>(), any::<bool>(), unicast, options()).prop_map(|(router, solicited, overriding, target, options)| Message::NeighborAdvert { router, solicited, overriding, target, options }),
+            (
+                any::<u8>(),
+                any::<bool>(),
+                any::<bool>(),
+                any::<u16>(),
+                any::<u32>(),
+                any::<u32>(),
+                options()
+            )
+                .prop_map(
+                    |(
+                        hop_limit,
+                        managed,
+                        other,
+                        lifetime,
+                        reachable_time,
+                        retransmit_time,
+                        options,
+                    )| {
+                        Message::RouterAdvert {
+                            hop_limit,
+                            managed,
+                            other,
+                            lifetime,
+                            reachable_time,
+                            retransmit_time,
+                            options,
+                        }
+                    }
+                ),
+            (unicast.clone(), options())
+                .prop_map(|(target, options)| Message::NeighborSolicit { target, options }),
+            (
+                any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
+                unicast,
+                options()
+            )
+                .prop_map(|(router, solicited, overriding, target, options)| {
+                    Message::NeighborAdvert {
+                        router,
+                        solicited,
+                        overriding,
+                        target,
+                        options,
+                    }
+                }),
         ]
     }
 

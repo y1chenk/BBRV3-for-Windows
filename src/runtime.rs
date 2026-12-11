@@ -3,6 +3,10 @@ mod placement;
 mod wake;
 use bbr3_edge_relay::{
     config::Config,
+    control::{
+        dns_tracker::DnsSnapshot,
+        rule_compiler::{CompiledRuleSet, IpInterval, MatchedRule},
+    },
     engine::{
         flow_table::{Flow, FlowTable},
         gate::handshake_rtt,
@@ -22,7 +26,6 @@ use std::{
     collections::{BTreeSet, HashMap},
     io,
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
     rc::Rc,
     sync::{
         Arc,
@@ -40,21 +43,21 @@ use windows_sys::Win32::{
     System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
 };
 
-const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
+const IDLE_LIMIT: Duration = Duration::from_mins(30);
 const NATIVE_RETRY: Duration = Duration::from_secs(180);
 const RELOAD: Duration = Duration::from_secs(1);
 
 fn qpc() -> io::Result<i64> {
     let mut ticks = 0;
     // The Windows API initializes one signed 64-bit value on success.
-    if unsafe { QueryPerformanceCounter(&mut ticks) } == 0 {
+    if unsafe { QueryPerformanceCounter(&raw mut ticks) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(ticks)
 }
 fn qpc_frequency() -> io::Result<i64> {
     let mut hz = 0;
-    if unsafe { QueryPerformanceFrequency(&mut hz) } == 0 || hz <= 0 {
+    if unsafe { QueryPerformanceFrequency(&raw mut hz) } == 0 || hz <= 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(hz)
@@ -63,9 +66,11 @@ fn mtu(index: u32) -> io::Result<usize> {
     // GetIfEntry2 requires a zeroed input row with InterfaceIndex set.
     let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
     row.InterfaceIndex = index;
-    let status = unsafe { GetIfEntry2(&mut row) };
+    let status = unsafe { GetIfEntry2(&raw mut row) };
     if status != 0 {
-        return Err(io::Error::from_raw_os_error(status as i32));
+        return Err(io::Error::from_raw_os_error(i32::from_ne_bytes(
+            status.to_ne_bytes(),
+        )));
     }
     if row.OperStatus != 1 || row.Mtu < 576 {
         return Err(io::Error::other("interface is down or has MTU below 576"));
@@ -92,12 +97,13 @@ struct WorkerShard {
     next_port: u32,
     io_limit: usize,
     io_reserved: usize,
-    wanted: Option<Arc<BTreeSet<IpAddr>>>,
+    rules: Arc<CompiledRuleSet>,
+    wanted: Option<Arc<CompiledRuleSet>>,
     interfaces: HashMap<u32, usize>,
     metrics: Arc<Metrics>,
     stop: Arc<AtomicBool>,
     freq: i64,
-    readers: HashMap<IpAddr, Reader>,
+    readers: HashMap<IpInterval, Reader>,
     events: EventSender,
     rx: Receiver<Event>,
     flows: FlowTable<HeldSyn, Address>,
@@ -112,9 +118,8 @@ struct WorkerShard {
 impl WorkerShard {
     fn time(&self, at: Instant) -> tcpip::Instant {
         tcpip::Instant::from_nanos(
-            at.saturating_duration_since(self.metrics.epoch)
-                .as_nanos()
-                .min(u128::from(u64::MAX)) as u64,
+            u64::try_from(at.saturating_duration_since(self.metrics.epoch).as_nanos())
+                .unwrap_or(u64::MAX),
         )
     }
     fn new(
@@ -141,23 +146,28 @@ impl WorkerShard {
             next_port: u32::from_ne_bytes(random),
             io_limit: ((config.runtime.io_limit_mib as usize) << 20) / count,
             io_reserved: 0,
+            rules: Arc::new(CompiledRuleSet::compile(
+                &config,
+                &DnsSnapshot::default(),
+                0,
+            )),
             wanted: None,
-            interfaces: Default::default(),
+            interfaces: HashMap::default(),
             freq: qpc_frequency()?,
             config,
             metrics,
             stop,
-            readers: Default::default(),
+            readers: HashMap::default(),
             events,
             rx,
             flows,
             transport_budget,
             // Quarantined tuples and live flows have separate headroom. Reserve
             // space for every live flow to retire before admitting another.
-            wire_slots: (slots + (slots * 4).clamp(16, 256)).min(wire_ports(id, count).count()),
-            retired_local: Default::default(),
-            retired_wire: Default::default(),
-            native: Default::default(),
+            wire_slots: (slots + (slots * 4).clamp(16, 256)).min(wire_ports(id, count)?.count()),
+            retired_local: HashMap::default(),
+            retired_wire: HashMap::default(),
+            native: HashMap::default(),
             native_full: None,
             scratch: Vec::with_capacity(65535),
         })
@@ -167,31 +177,52 @@ impl WorkerShard {
             .io_reserved_bytes
             .store(self.io_reserved as u64, Relaxed);
     }
-    fn targets(&mut self, wanted: &BTreeSet<IpAddr>, initial: bool) -> io::Result<()> {
-        for (&ip, r) in &mut self.readers {
-            let enabled = wanted.contains(&ip);
+    fn reader_egress_for(&self, ip: IpAddr) -> Option<Rc<capture::BatchEgress>> {
+        self.readers
+            .iter()
+            .find(|(interval, _)| interval.contains(ip))
+            .map(|(_, reader)| Rc::clone(&reader.egress))
+    }
+
+    fn targets(&mut self, wanted: &Arc<CompiledRuleSet>, initial: bool) -> io::Result<()> {
+        self.rules = Arc::clone(wanted);
+        let desired: BTreeSet<IpInterval> = wanted
+            .disjoint_outbound_intervals()
+            .iter()
+            .copied()
+            .collect();
+        for (&interval, r) in &mut self.readers {
+            let enabled = desired.contains(&interval);
             if r.enabled != enabled {
                 r.enabled = enabled;
-                self.metrics
-                    .targets
-                    .insert((ip, self.id), if enabled { "active" } else { "draining" });
+                self.metrics.targets.insert(
+                    (interval.start, self.id),
+                    if enabled { "active" } else { "draining" },
+                );
             }
         }
-        for &ip in wanted {
-            if self.readers.contains_key(&ip) {
+        for &interval in &desired {
+            if self.readers.contains_key(&interval) {
                 continue;
             }
-            match Reader::open(self, ip) {
+            match Reader::open(self, interval) {
                 Ok(reader) => {
                     self.io_reserved += reader.reserved;
                     self.record_reservation();
-                    self.readers.insert(ip, reader);
-                    self.metrics.targets.insert((ip, self.id), "active");
+                    self.readers.insert(interval, reader);
+                    self.metrics
+                        .targets
+                        .insert((interval.start, self.id), "active");
                 }
                 Err(err) => {
-                    self.metrics.targets.insert((ip, self.id), "open_failed");
+                    self.metrics
+                        .targets
+                        .insert((interval.start, self.id), "open_failed");
                     if initial {
-                        return Err(io::Error::other(format!("WinDivert {ip}: {err}")));
+                        return Err(io::Error::other(format!(
+                            "WinDivert {}..={}: {err}",
+                            interval.start, interval.end
+                        )));
                     }
                 }
             }
@@ -199,37 +230,42 @@ impl WorkerShard {
         let mut retired: Vec<_> = self
             .readers
             .iter()
-            .filter(|(ip, r)| !r.enabled && !self.flows.peer_busy(**ip))
-            .map(|(ip, _)| *ip)
+            .filter(|(interval, r)| !r.enabled && !self.flows.interval_busy(**interval))
+            .map(|(interval, _)| *interval)
             .collect();
         if !retired.is_empty() && !self.retired_wire.is_empty() {
-            let reserved_peers: BTreeSet<_> =
+            let reserved_peers: Vec<IpAddr> =
                 self.retired_wire.keys().map(|key| key.1.ip()).collect();
-            retired.retain(|ip| !reserved_peers.contains(ip));
+            retired.retain(|interval| !reserved_peers.iter().any(|ip| interval.contains(*ip)));
         }
-        for ip in retired {
-            self.close_reader(ip)?;
+        for interval in retired {
+            self.close_reader(interval)?;
         }
         self.metrics.targets.retain(|(ip, id), _| {
-            *id != self.id || wanted.contains(ip) || self.readers.contains_key(ip)
+            *id != self.id
+                || desired.iter().any(|iv| iv.start == *ip)
+                || self.readers.keys().any(|iv| iv.start == *ip)
         });
         Ok(())
     }
-    fn close_reader(&mut self, peer: IpAddr) -> io::Result<()> {
-        let Some(reader) = self.readers.remove(&peer) else {
+    fn close_reader(&mut self, interval: IpInterval) -> io::Result<()> {
+        let Some(reader) = self.readers.remove(&interval) else {
             return Ok(());
         };
         let mut failure = reader.egress.driver.stop_receiving().err();
         let mut drain = |worker: &mut Self, ev| {
             let result = match ev {
-                Event::Batch(ip, mut batch) if ip == peer => {
+                Event::Batch(iv, mut batch) if iv == interval => {
                     let r = worker.process_batch(&mut batch, false, reader.egress.as_ref());
                     let _ = reader.recycle.try_send(batch);
                     r
                 }
-                Event::Failed(ip, error) if ip == peer => {
+                Event::Failed(iv, error) if iv == interval => {
                     use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_OPERATION_ABORTED};
-                    match error.raw_os_error().map(|code| code as u32) {
+                    match error
+                        .raw_os_error()
+                        .map(|code| u32::from_ne_bytes(code.to_ne_bytes()))
+                    {
                         Some(ERROR_NO_DATA | ERROR_OPERATION_ABORTED) => Ok(()),
                         _ => Err(error),
                     }
@@ -258,7 +294,7 @@ impl WorkerShard {
         let flushed = reader.egress.flush();
         self.io_reserved -= reader.reserved;
         self.record_reservation();
-        failure.map_or(joined.and(flushed), Err)
+        failure.map_or_else(|| joined.and(flushed), Err)
     }
     fn remember(&mut self, key: FlowKey, seq: u32, now: Instant) {
         if self.native.len()
@@ -272,7 +308,9 @@ impl WorkerShard {
         }
     }
     fn timer(&mut self, id: usize) {
-        let f = self.flows.get(id);
+        let Some(f) = self.flows.get(id) else {
+            return;
+        };
         let limit = if f.original.is_some() {
             f.probe_deadline
         } else {
@@ -292,6 +330,7 @@ impl WorkerShard {
         data: &[u8],
         address: &Address,
         seq: u32,
+        matched: MatchedRule,
         now: Instant,
     ) -> io::Result<Live> {
         let lease = Socket::new(
@@ -309,13 +348,14 @@ impl WorkerShard {
                 .as_socket()
                 .ok_or_else(|| io::Error::other("missing socket address"))?
         } else {
-            let range = wire_ports(self.id, self.count);
+            let range = wire_ports(self.id, self.count)?;
             let width = u32::from(*range.end()) + 1 - u32::from(*range.start());
             let mut bound = None;
             for _ in 0..width.min(32) {
                 let port = u32::from(*range.start()) + self.next_port % width;
                 self.next_port = self.next_port.wrapping_add(1);
-                let addr = SocketAddr::new(key.0.ip(), port as u16);
+                let addr =
+                    SocketAddr::new(key.0.ip(), u16::try_from(port).map_err(io::Error::other)?);
                 if addr != key.0 && lease.bind(&addr.into()).is_ok() {
                     bound = Some(addr);
                     break;
@@ -332,6 +372,13 @@ impl WorkerShard {
             return Err(io::Error::other("interface MTU below the IPv6 minimum"));
         }
         let stats = Arc::new(FlowStats::default());
+        stats.rule_id.store(matched.id.0.get(), Relaxed);
+        stats
+            .direct_takeover
+            .store(matched.direct_takeover, Relaxed);
+        stats
+            .effective_rtt_gate_ms
+            .store(matched.effective_rtt_gate_ms, Relaxed);
         let bridge = TcpBridge::with_budget(
             key.1,
             wire_local,
@@ -358,7 +405,9 @@ impl WorkerShard {
         })
     }
     fn end(&mut self, id: usize, d: &impl Egress, now: Instant, abort: bool) -> io::Result<()> {
-        let mut f = self.flows.remove(id);
+        let Some(mut f) = self.flows.remove(id) else {
+            return Ok(());
+        };
         self.metrics.flows.remove(&f.key);
         if let Some(syn) = f.original.take() {
             if f.wire_syn.is_some() {
@@ -367,7 +416,12 @@ impl WorkerShard {
             self.remember(f.key, syn.seq, now);
             self.metrics.bypassed.fetch_add(1, Relaxed);
             let sent = d.send(&syn.bytes, &f.template);
-            return if abort { sent.and(d.flush()) } else { sent };
+            return if abort {
+                let flushed = d.flush();
+                sent.and(flushed)
+            } else {
+                sent
+            };
         }
         if abort {
             // Late segments for an aborted split must never be sent to the
@@ -395,15 +449,21 @@ impl WorkerShard {
             .insert(key, (now + NATIVE_RETRY, reservation));
     }
     fn drive(&mut self, id: usize, d: &impl Egress, now: Instant) -> io::Result<()> {
-        if self.flows.get(id).original.is_some() && now >= self.flows.get(id).probe_deadline {
+        let Some(flow) = self.flows.get(id) else {
+            return Ok(());
+        };
+        if flow.original.is_some() && now >= flow.probe_deadline {
             self.metrics.probe_timeouts.fetch_add(1, Relaxed);
             return self.end(id, d, now, false);
         }
-        if now >= self.flows.get(id).last_activity + IDLE_LIMIT {
+        if now >= flow.last_activity + IDLE_LIMIT {
             return self.end(id, d, now, true);
         }
         let ts = self.time(now);
-        let f = self.flows.get_mut(id);
+        let f = self
+            .flows
+            .get_mut(id)
+            .ok_or_else(|| io::Error::other("stale flow index"))?;
         let result = (|| {
             f.bridge.advance(ts)?;
             f.bridge
@@ -433,18 +493,25 @@ impl WorkerShard {
     }
     fn event(&mut self, ev: Event) -> io::Result<()> {
         match ev {
-            Event::Targets(wanted) => self.wanted = Some(wanted),
+            Event::Rules(wanted) => self.wanted = Some(wanted),
             Event::Stop => self.stop.store(true, Release),
-            Event::Failed(ip, why) => return Err(io::Error::other(format!("capture {ip}: {why}"))),
-            Event::Batch(ip, mut batch) => {
+            Event::Failed(iv, why) => {
+                return Err(io::Error::other(format!(
+                    "capture {}..={}: {why}",
+                    iv.start, iv.end
+                )));
+            }
+            Event::Batch(iv, mut batch) => {
                 let reader = self
                     .readers
-                    .get(&ip)
+                    .get(&iv)
                     .ok_or_else(|| io::Error::other("missing batch owner"))?;
                 let tx = Rc::clone(&reader.egress);
                 let enabled = reader.enabled && !self.stop.load(Acquire);
                 let result = self.process_batch(&mut batch, enabled, tx.as_ref());
-                let _ = self.readers[&ip].recycle.try_send(batch);
+                if let Some(r) = self.readers.get(&iv) {
+                    let _ = r.recycle.try_send(batch);
+                }
                 result?;
             }
         }
@@ -493,63 +560,92 @@ impl WorkerShard {
         d: &impl Egress,
         now: Instant,
     ) -> io::Result<()> {
-        let outbound = address.outbound();
+        if address.outbound() {
+            self.packet_outbound(data, address, enabled, d, now)
+        } else {
+            self.packet_inbound(data, address, d, now)
+        }
+    }
+    fn packet_outbound(
+        &mut self,
+        data: &mut [u8],
+        address: &Address,
+        enabled: bool,
+        d: &impl Egress,
+        now: Instant,
+    ) -> io::Result<()> {
         let ts = self.time(now);
         let Some(seg) = packet::parse(data) else {
             return d.send(data, address);
         };
-        let key = if outbound {
-            (seg.src, seg.dst)
-        } else {
-            (seg.dst, seg.src)
-        };
-        if outbound {
-            if self.retired_local.contains_key(&key) {
-                if !packet::candidate(&seg) {
-                    return Ok(());
-                }
-                self.retired_local.remove(&key);
+        let key = (seg.src, seg.dst);
+
+        if self.retired_local.contains_key(&key) {
+            if !packet::candidate(&seg) {
+                return Ok(());
             }
-            if let Some(id) = self.flows.local(&key) {
-                let f = self.flows.get_mut(id);
-                if let Some(syn) = &f.original {
-                    if seg.tcp.syn() && syn.seq == seg.tcp.sequence_number() {
-                        return Ok(());
-                    }
-                    if seg.tcp.rst() {
-                        let f = self.flows.remove(id);
-                        if f.wire_syn.is_some() {
-                            self.retire_wire((f.wire_local, f.key.1), f.port_reservation, now);
-                        }
-                        return Ok(());
-                    }
-                    return d.send(data, address);
-                }
-                if !packet::checksums(data) {
+            self.retired_local.remove(&key);
+        }
+        if let Some(id) = self.flows.local(&key) {
+            let f = self
+                .flows
+                .get_mut(id)
+                .ok_or_else(|| io::Error::other("stale flow index"))?;
+            if let Some(syn) = &f.original {
+                if seg.tcp.syn() && syn.seq == seg.tcp.sequence_number() {
                     return Ok(());
                 }
-                f.last_activity = now;
-                f.bridge.near.packet(ts, data);
+                if seg.tcp.rst() {
+                    let Some(f) = self.flows.remove(id) else {
+                        return Ok(());
+                    };
+                    if f.wire_syn.is_some() {
+                        self.retire_wire((f.wire_local, f.key.1), f.port_reservation, now);
+                    }
+                    return Ok(());
+                }
+                return d.send(data, address);
+            }
+            if !packet::checksums(data) {
+                return Ok(());
+            }
+            f.last_activity = now;
+            f.bridge.near.packet(ts, data);
+            return self.drive(id, d, now);
+        }
+        if packet::candidate(&seg) {
+            let seq = seg.tcp.sequence_number();
+            if self.native.contains_key(&(key, seq)) {
+                return d.send(data, address);
+            }
+            if enabled
+                && let Some(matched) = self.rules.match_outbound(key.1)
+                && self.flows.room()
+                && self.retired_wire.len() + self.flows.len() < self.wire_slots
+                && self.native_full.is_none()
+                && let Ok(f) = self.candidate(key, data, address, seq, matched, now)
+            {
+                let id = self.flows.insert(f)?;
                 return self.drive(id, d, now);
             }
-            if packet::candidate(&seg) {
-                let seq = seg.tcp.sequence_number();
-                if self.native.contains_key(&(key, seq)) {
-                    return d.send(data, address);
-                }
-                if enabled
-                    && self.flows.room()
-                    && self.retired_wire.len() + self.flows.len() < self.wire_slots
-                    && self.native_full.is_none()
-                    && let Ok(f) = self.candidate(key, data, address, seq, now)
-                {
-                    let id = self.flows.insert(f);
-                    return self.drive(id, d, now);
-                }
-                self.remember(key, seq, now);
-                self.metrics.bypassed.fetch_add(1, Relaxed);
-            }
-        } else if self.retired_wire.contains_key(&key) {
+            self.remember(key, seq, now);
+            self.metrics.bypassed.fetch_add(1, Relaxed);
+        }
+        d.send(data, address)
+    }
+    fn packet_inbound(
+        &mut self,
+        data: &[u8],
+        address: &Address,
+        d: &impl Egress,
+        now: Instant,
+    ) -> io::Result<()> {
+        let ts = self.time(now);
+        let Some(seg) = packet::parse(data) else {
+            return d.send(data, address);
+        };
+        let key = (seg.dst, seg.src);
+        if self.retired_wire.contains_key(&key) {
             return Ok(());
         } else if let Some(id) = self.flows.wire(&key) {
             if !(address.tcp_checksum() && (key.0.is_ipv6() || address.ip_checksum())
@@ -557,7 +653,10 @@ impl WorkerShard {
             {
                 return Ok(());
             }
-            let f = self.flows.get_mut(id);
+            let f = self
+                .flows
+                .get_mut(id)
+                .ok_or_else(|| io::Error::other("stale flow index"))?;
             if f.original.is_some() {
                 let Some((seq, sent)) = f.wire_syn else {
                     return Ok(());
@@ -572,17 +671,20 @@ impl WorkerShard {
                     return Ok(());
                 }
                 let ack = seg.tcp.acknowledgment_number();
-                let timing = handshake_rtt(
-                    sent,
-                    address.event_timestamp(),
-                    self.freq,
-                    self.config.rtt_gate_ms,
-                );
-                if let Some((true, us)) = timing
+                let gate_ms = f.metrics.effective_rtt_gate_ms.load(Relaxed);
+                let direct = f.metrics.direct_takeover.load(Relaxed);
+                let timing = handshake_rtt(sent, address.event_timestamp(), self.freq, gate_ms);
+                if let Some((admit, us)) = timing
+                    && (direct || admit)
                     && now < f.probe_deadline
                 {
                     f.metrics.gate_rtt_us.store(us, Relaxed);
-                    let mut syn = f.original.take().expect("pending handshake");
+                    let rid = f.metrics.rule_id.load(Relaxed);
+                    self.metrics.record_rule_match(rid);
+                    let mut syn = f
+                        .original
+                        .take()
+                        .ok_or_else(|| io::Error::other("pending handshake missing"))?;
                     packet::checksums(&mut syn.bytes);
                     f.bridge.wan.packet(ts, data);
                     f.bridge.near.packet(ts, &syn.bytes);
@@ -592,7 +694,7 @@ impl WorkerShard {
                 } else {
                     self.scratch.clear();
                     let rst = packet::ip_builder(key.0.ip(), key.1.ip())
-                        .unwrap()
+                        .ok_or_else(|| io::Error::other("mixed address family in flow"))?
                         .tcp(key.0.port(), key.1.port(), ack, 0)
                         .rst();
                     rst.write(&mut self.scratch, &[])
@@ -612,7 +714,16 @@ impl WorkerShard {
     }
     fn run(&mut self, ready: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let mut deadline_wait = DeadlineWait::new()?;
-        let mut wanted = Arc::new(self.config.target_ips.clone());
+        let mut wanted = self.metrics.current_rules();
+        if wanted.is_empty()
+            && (!self.config.target_ips.is_empty() || !self.config.rules.is_empty())
+        {
+            wanted = Arc::new(CompiledRuleSet::compile(
+                &self.config,
+                &DnsSnapshot::default(),
+                1,
+            ));
+        }
         self.targets(&wanted, true)?;
         ready()?;
         let mut next_maintenance = Instant::now() + RELOAD;
@@ -660,8 +771,13 @@ impl WorkerShard {
             if at > Instant::now() {
                 break;
             }
-            let ip = self.flows.get(id).key.1.ip();
-            let driver = Rc::clone(&self.readers[&ip].egress);
+            let Some(flow) = self.flows.get(id) else {
+                continue;
+            };
+            let ip = flow.key.1.ip();
+            let Some(driver) = self.reader_egress_for(ip) else {
+                continue;
+            };
             self.metrics.workers[self.id].observe_deadline(at.elapsed());
             self.drive(id, driver.as_ref(), Instant::now())?;
             driver.flush()?;
@@ -681,9 +797,12 @@ impl WorkerShard {
             return Ok(());
         }
         for id in self.flows.ids() {
-            let f = self.flows.get(id);
-            if changed.contains(&f.template.interface_index()) {
-                let tx = Rc::clone(&self.readers[&f.key.1.ip()].egress);
+            let Some(f) = self.flows.get(id) else {
+                continue;
+            };
+            if changed.contains(&f.template.interface_index())
+                && let Some(tx) = self.reader_egress_for(f.key.1.ip())
+            {
                 self.end(id, tx.as_ref(), Instant::now(), true)?;
             }
         }
@@ -694,34 +813,59 @@ impl WorkerShard {
         let mut failure = None;
         self.stop.store(true, Release);
         for id in self.flows.ids() {
-            let ip = self.flows.get(id).key.1.ip();
-            if let Some(r) = self.readers.get(&ip) {
-                let d = Rc::clone(&r.egress);
-                if let Err(e) = self.end(id, d.as_ref(), Instant::now(), true) {
-                    failure.get_or_insert(e);
-                }
+            let Some(flow) = self.flows.get(id) else {
+                continue;
+            };
+            let ip = flow.key.1.ip();
+            if let Some(d) = self.reader_egress_for(ip)
+                && let Err(e) = self.end(id, d.as_ref(), Instant::now(), true)
+            {
+                failure.get_or_insert(e);
             }
         }
-        let peers: Vec<_> = self.readers.keys().copied().collect();
-        for ip in peers {
-            if let Err(e) = self.close_reader(ip) {
+        let intervals: Vec<_> = self.readers.keys().copied().collect();
+        for iv in intervals {
+            if let Err(e) = self.close_reader(iv) {
                 failure.get_or_insert(e);
             }
         }
         failure.map_or(Ok(()), Err)
     }
 }
+#[cfg(test)]
 pub fn run(
-    path: PathBuf,
-    stop: Arc<AtomicBool>,
+    path: &std::path::Path,
+    stop: &Arc<AtomicBool>,
     ready: impl FnOnce() -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
-    let config = Config::load(&path)?;
+    let config = Config::load(path)?;
+    run_with_config(path, &config, stop, ready)
+}
+
+pub fn run_with_config(
+    path: &std::path::Path,
+    config: &Config,
+    stop: &Arc<AtomicBool>,
+    ready: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    config.validate()?;
     supervisor::run(path, config, stop, ready)
+}
+
+pub fn run_managed(
+    path: &std::path::Path,
+    config: &Config,
+    metrics: &Arc<Metrics>,
+    stop: &Arc<AtomicBool>,
+    ready: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    config.validate()?;
+    supervisor::run_managed(path, config, metrics, stop, ready)
 }
 
 mod maintenance;
 mod supervisor;
+mod xdp_runtime;
 
 #[cfg(test)]
 mod tests {
@@ -752,7 +896,7 @@ mod tests {
         io: Recorder,
         now: Instant,
         seq: u32,
-        probe_qpc: i64,
+        sent_qpc: i64,
     }
     impl Probe {
         fn new() -> Self {
@@ -787,6 +931,9 @@ mod tests {
             let checksum = if local.is_ipv4() { 36 } else { 56 };
             original[checksum..checksum + 2].fill(0);
             let stats = Arc::new(FlowStats::default());
+            stats
+                .effective_rtt_gate_ms
+                .store(relay.config.rtt_gate_ms, Relaxed);
             let bridge = TcpBridge::new(
                 peer,
                 wire,
@@ -798,30 +945,38 @@ mod tests {
             .unwrap();
             let mut template = unsafe { Address::new() };
             template.set_outbound(true);
-            let id = relay.flows.insert(Flow {
-                key: (local, peer),
-                wire_local: wire,
-                template,
-                bridge,
-                original: Some(HeldSyn {
-                    seq: 117,
-                    bytes: original.clone(),
-                }),
-                wire_syn: None,
-                probe_deadline: now + Duration::from_secs(1),
-                last_activity: now,
-                metrics: stats,
-                timer: None,
-                port_reservation: Socket::new(
-                    Domain::for_address(wire),
-                    Type::STREAM,
-                    Some(Protocol::TCP),
-                )
-                .unwrap(),
-            });
+            let id = relay
+                .flows
+                .insert(Flow {
+                    key: (local, peer),
+                    wire_local: wire,
+                    template,
+                    bridge,
+                    original: Some(HeldSyn {
+                        seq: 117,
+                        bytes: original.clone(),
+                    }),
+                    wire_syn: None,
+                    probe_deadline: now + Duration::from_secs(1),
+                    last_activity: now,
+                    metrics: stats,
+                    timer: None,
+                    port_reservation: Socket::new(
+                        Domain::for_address(wire),
+                        Type::STREAM,
+                        Some(Protocol::TCP),
+                    )
+                    .unwrap(),
+                })
+                .expect("test flow inserted");
             let io = Recorder::default();
             relay.drive(id, &io, now).unwrap();
-            let (seq, probe_qpc) = relay.flows.get(id).wire_syn.unwrap();
+            let (seq, sent_qpc) = relay
+                .flows
+                .get(id)
+                .expect("inserted flow")
+                .wire_syn
+                .expect("probe sent");
             Self {
                 relay,
                 id,
@@ -831,7 +986,7 @@ mod tests {
                 io,
                 now,
                 seq,
-                probe_qpc,
+                sent_qpc,
             }
         }
         fn reply(&mut self, rtt: u64, ack: u32) {
@@ -846,7 +1001,8 @@ mod tests {
                 .unwrap();
             // This synthetic address never reaches a driver.
             let mut address = unsafe { Address::new() };
-            address.as_mut().timestamp = self.probe_qpc + rtt as i64;
+            address.as_mut().timestamp =
+                self.sent_qpc + i64::try_from(rtt).expect("bounded test RTT");
             self.relay
                 .packet(
                     &mut bytes,
@@ -946,9 +1102,23 @@ mod tests {
     fn wrong_ack_cannot_commit_valid_high_rtt_reply_creates_local_synack() {
         let mut p = Probe::new();
         p.reply(80_000, p.seq);
-        assert!(p.relay.flows.get(p.id).original.is_some());
+        assert!(
+            p.relay
+                .flows
+                .get(p.id)
+                .expect("existing flow")
+                .original
+                .is_some()
+        );
         p.reply(80_001, p.seq.wrapping_add(1));
-        assert!(p.relay.flows.get(p.id).original.is_none());
+        assert!(
+            p.relay
+                .flows
+                .get(p.id)
+                .expect("existing flow")
+                .original
+                .is_none()
+        );
         assert!(p.io.native.borrow().is_empty());
         assert_eq!(p.relay.metrics.accelerated.load(Relaxed), 1);
         assert!(p.io.generated.borrow().iter().any(|(out, b)| {
@@ -995,5 +1165,60 @@ mod tests {
         assert_eq!(error.to_string(), "near");
         assert_eq!(*egress.0.borrow(), ["near", "wan", "flush"]);
         assert!(probe.relay.flows.local(&probe.key).is_none());
+    }
+
+    #[test]
+    fn rule_deletion_preserves_established_split_tcp_flow_while_new_syns_bypass_to_native_stack() {
+        let mut p = Probe::new();
+        // Commit existing Split-TCP connection on 198.51.100.1:443
+        p.reply(80_000, p.seq.wrapping_add(1));
+        assert!(p.relay.flows.local(&p.key).is_some());
+        assert_eq!(p.relay.metrics.accelerated.load(Relaxed), 1);
+
+        // Hot-swap to an empty CompiledRuleSet (simulating rule deletion / disable)
+        p.relay.rules = Arc::new(CompiledRuleSet::default());
+
+        // 1. Existing established flow continues to be processed by Split-TCP (NOT reset or bypassed)
+        let mut ack_pkt = Vec::new();
+        packet::ip_builder(p.key.0.ip(), p.key.1.ip())
+            .expect("ip builder")
+            .tcp(p.key.0.port(), p.key.1.port(), 118, 552)
+            .ack(552)
+            .write(&mut ack_pkt, b"hello")
+            .expect("ack");
+        let mut out_addr = unsafe { Address::new() };
+        out_addr.set_outbound(true);
+        p.relay
+            .packet(
+                &mut ack_pkt,
+                &out_addr,
+                true,
+                &p.io,
+                p.now + Duration::from_millis(90),
+            )
+            .expect("existing flow packet");
+        assert!(p.relay.flows.local(&p.key).is_some());
+        assert!(p.io.native.borrow().is_empty());
+
+        // 2. A brand-new SYN to the same deleted target immediately bypasses to native TCP
+        let new_local: SocketAddr = "192.0.2.1:40999".parse().expect("new local");
+        let mut new_syn = Vec::new();
+        packet::ip_builder(new_local.ip(), p.key.1.ip())
+            .expect("ip builder")
+            .tcp(new_local.port(), p.key.1.port(), 999, 65535)
+            .syn()
+            .write(&mut new_syn, &[])
+            .expect("new syn");
+        p.relay
+            .packet(
+                &mut new_syn,
+                &out_addr,
+                true,
+                &p.io,
+                p.now + Duration::from_millis(95),
+            )
+            .expect("new syn bypass");
+        assert!(p.relay.flows.local(&(new_local, p.key.1)).is_none());
+        assert_eq!(p.io.native.borrow().len(), 1);
     }
 }

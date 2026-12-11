@@ -62,7 +62,9 @@ pub(crate) struct Taps {
 
 impl std::fmt::Debug for Taps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Taps").field("count", &self.count.load(Ordering::Relaxed)).finish()
+        f.debug_struct("Taps")
+            .field("count", &self.count.load(Ordering::Relaxed))
+            .finish()
     }
 }
 
@@ -74,7 +76,14 @@ impl Taps {
 
     /// Shows a frame in pieces to everyone who watches. Whoever waits for one is put into
     /// `wakers`.
-    pub fn see(&self, memory: &Memory, at: Instant, direction: Direction, pieces: &[&[u8]], wakers: &mut Vec<Waker>) {
+    pub fn see(
+        &self,
+        memory: &Memory,
+        at: Instant,
+        direction: Direction,
+        pieces: &[&[u8]],
+        wakers: &mut Vec<Waker>,
+    ) {
         let taps = self.taps.read().unwrap_or_else(PoisonError::into_inner);
         if taps.is_empty() {
             return;
@@ -86,8 +95,16 @@ impl Taps {
         let frame = Bytes::from(whole);
         for tap in taps.iter() {
             let untold = tap.untold.swap(0, Ordering::AcqRel);
-            let captured = Captured { at, direction, frame: frame.clone(), missed: untold };
-            if !tap.inbox.push(memory, captured, frame.len() + PER_FRAME, wakers) {
+            let captured = Captured {
+                at,
+                direction,
+                frame: frame.clone(),
+                missed: untold,
+            };
+            if !tap
+                .inbox
+                .push(memory, captured, frame.len() + PER_FRAME, wakers)
+            {
                 tap.missed.fetch_add(1, Ordering::Relaxed);
                 tap.untold.fetch_add(untold + 1, Ordering::AcqRel);
             }
@@ -107,7 +124,10 @@ pub struct Capture {
 
 impl std::fmt::Debug for Capture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Capture").field("waiting", &self.tap.inbox.len()).field("missed", &self.missed()).finish()
+        f.debug_struct("Capture")
+            .field("waiting", &self.tap.inbox.len())
+            .field("missed", &self.missed())
+            .finish()
     }
 }
 
@@ -124,14 +144,28 @@ impl Drop for Capture {
 
 impl Capture {
     pub(crate) fn open(stack: &Stack, interface: u32) -> Result<Capture> {
-        let iface = stack.inner.config().interface(interface).cloned().ok_or(Error::Closed)?;
-        let tap = Arc::new(Tap { inbox: Inbox::new(BUFFER), missed: AtomicU64::new(0), untold: AtomicU64::new(0) });
+        let iface = stack
+            .inner
+            .config()
+            .interface(interface)
+            .cloned()
+            .ok_or(Error::Closed)?;
+        let tap = Arc::new(Tap {
+            inbox: Inbox::new(BUFFER),
+            missed: AtomicU64::new(0),
+            untold: AtomicU64::new(0),
+        });
         let taps = &iface.state.taps;
         let mut list = taps.taps.write().unwrap_or_else(PoisonError::into_inner);
         list.push(tap.clone());
         taps.count.store(list.len(), Ordering::Release);
         drop(list);
-        Ok(Capture { stack: stack.clone(), state: iface.state.clone(), tap, ethernet: iface.link_address().is_some() })
+        Ok(Capture {
+            stack: stack.clone(),
+            state: iface.state.clone(),
+            tap,
+            ethernet: iface.link_address().is_some(),
+        })
     }
 
     /// Whether the frames are Ethernet frames; if not, they are IP packets.
@@ -151,7 +185,10 @@ impl Capture {
 
     /// The next frame, when the capture has seen one.
     pub fn poll_recv(&self, cx: &mut TaskContext<'_>) -> Poll<Captured> {
-        self.tap.inbox.pop(&self.stack.inner.memory, Some(cx.waker())).map_or(Poll::Pending, Poll::Ready)
+        self.tap
+            .inbox
+            .pop(&self.stack.inner.memory, Some(cx.waker()))
+            .map_or(Poll::Pending, Poll::Ready)
     }
 
     /// The next frame, if the capture has seen one.

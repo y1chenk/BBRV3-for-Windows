@@ -77,7 +77,10 @@ pub(crate) struct Sockets {
 
 impl Sockets {
     pub fn new(key: Key) -> Sockets {
-        Sockets { count: AtomicUsize::new(0), bound: RwLock::new(HashMap::with_hasher(key)) }
+        Sockets {
+            count: AtomicUsize::new(0),
+            bound: RwLock::new(HashMap::with_hasher(key)),
+        }
     }
 }
 
@@ -89,8 +92,15 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) -> bool {
         return false;
     }
     let sockets: SmallVec<[Arc<Shared>; 2]> = {
-        let bound = inner.raw.bound.read().unwrap_or_else(PoisonError::into_inner);
-        bound.get(&packet.protocol).map(|sockets| sockets.iter().cloned().collect()).unwrap_or_default()
+        let bound = inner
+            .raw
+            .bound
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        bound
+            .get(&packet.protocol)
+            .map(|sockets| sockets.iter().cloned().collect())
+            .unwrap_or_default()
     };
     for socket in &sockets {
         // At the memory limit no copy is kept; the stack handles the packet as ever.
@@ -99,8 +109,20 @@ pub(crate) fn input(context: &mut Context<'_>, packet: &Packet<'_>) -> bool {
             continue;
         }
         let (bytes, charge) = packet.keep_whole(inner, packet.data);
-        let raw = RawPacket { src: packet.src, dst: packet.dst, protocol: packet.protocol, tos: packet.tos, hop_limit: packet.hop_limit, interface: packet.iface.id, packet: bytes, payload_at: packet.offset };
-        if !socket.inbox.push(&inner.memory, raw, charge + PER_PACKET, &mut context.wakers) {
+        let raw = RawPacket {
+            src: packet.src,
+            dst: packet.dst,
+            protocol: packet.protocol,
+            tos: packet.tos,
+            hop_limit: packet.hop_limit,
+            interface: packet.iface.id,
+            packet: bytes,
+            payload_at: packet.offset,
+        };
+        if !socket
+            .inbox
+            .push(&inner.memory, raw, charge + PER_PACKET, &mut context.wakers)
+        {
             context.dropped(DropReason::ReceiveBuffer);
         }
     }
@@ -115,14 +137,21 @@ struct Bound {
 impl Drop for Bound {
     fn drop(&mut self) {
         let inner = &self.stack.inner;
-        let mut bound = inner.raw.bound.write().unwrap_or_else(PoisonError::into_inner);
+        let mut bound = inner
+            .raw
+            .bound
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(sockets) = bound.get_mut(&self.shared.protocol) {
             sockets.retain(|socket| !Arc::ptr_eq(socket, &self.shared));
             if sockets.is_empty() {
                 bound.remove(&self.shared.protocol);
             }
         }
-        inner.raw.count.store(bound.values().map(Vec::len).sum(), Ordering::Release);
+        inner
+            .raw
+            .count
+            .store(bound.values().map(Vec::len).sum(), Ordering::Release);
         drop(bound);
         self.shared.inbox.close(&inner.memory);
         self.shared.budget.wake();
@@ -140,20 +169,39 @@ pub struct RawSocket {
 
 impl std::fmt::Debug for RawSocket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RawSocket").field("protocol", &self.bound.shared.protocol).finish()
+        f.debug_struct("RawSocket")
+            .field("protocol", &self.bound.shared.protocol)
+            .finish()
     }
 }
 
 impl RawSocket {
     pub(crate) fn bind(stack: &Stack, protocol: u8) -> Result<RawSocket> {
         let inner = &stack.inner;
-        let shared =
-            Arc::new(Shared { protocol, inbox: Inbox::new(RECEIVE_BUFFER), budget: Arc::new(Budget::new(SEND_BUFFER)), tos: AtomicU8::new(0), hop_limit: AtomicU8::new(64) });
-        let mut bound = inner.raw.bound.write().unwrap_or_else(PoisonError::into_inner);
+        let shared = Arc::new(Shared {
+            protocol,
+            inbox: Inbox::new(RECEIVE_BUFFER),
+            budget: Arc::new(Budget::new(SEND_BUFFER)),
+            tos: AtomicU8::new(0),
+            hop_limit: AtomicU8::new(64),
+        });
+        let mut bound = inner
+            .raw
+            .bound
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         bound.entry(protocol).or_default().push(shared.clone());
-        inner.raw.count.store(bound.values().map(Vec::len).sum(), Ordering::Release);
+        inner
+            .raw
+            .count
+            .store(bound.values().map(Vec::len).sum(), Ordering::Release);
         drop(bound);
-        Ok(RawSocket { bound: Arc::new(Bound { stack: stack.clone(), shared }) })
+        Ok(RawSocket {
+            bound: Arc::new(Bound {
+                stack: stack.clone(),
+                shared,
+            }),
+        })
     }
 
     fn inner(&self) -> &Inner {
@@ -179,12 +227,20 @@ impl RawSocket {
 
     /// The next packet, when one has arrived.
     pub fn poll_recv(&self, cx: &mut TaskContext<'_>) -> Poll<Result<RawPacket>> {
-        self.bound.shared.inbox.pop(&self.inner().memory, Some(cx.waker())).map_or(Poll::Pending, |packet| Poll::Ready(Ok(packet)))
+        self.bound
+            .shared
+            .inbox
+            .pop(&self.inner().memory, Some(cx.waker()))
+            .map_or(Poll::Pending, |packet| Poll::Ready(Ok(packet)))
     }
 
     /// The next packet, if one has arrived.
     pub fn try_recv(&self) -> Result<RawPacket> {
-        self.bound.shared.inbox.pop(&self.inner().memory, None).ok_or(Error::WouldBlock)
+        self.bound
+            .shared
+            .inbox
+            .pop(&self.inner().memory, None)
+            .ok_or(Error::WouldBlock)
     }
 
     /// The next packet.
@@ -213,7 +269,13 @@ impl RawSocket {
     /// protocol of the socket, once the send buffer of the socket has room. The packet
     /// comes from `src`, or from the address that the route to `dst` gives where none is
     /// named. A payload that is longer than the path takes goes in fragments.
-    pub fn poll_send(&self, cx: &mut TaskContext<'_>, src: Option<IpAddr>, dst: IpAddr, payload: &Bytes) -> Poll<Result<()>> {
+    pub fn poll_send(
+        &self,
+        cx: &mut TaskContext<'_>,
+        src: Option<IpAddr>,
+        dst: IpAddr,
+        payload: &Bytes,
+    ) -> Poll<Result<()>> {
         if !self.bound.shared.budget.wait(cx.waker()) {
             return Poll::Pending;
         }
@@ -239,26 +301,36 @@ impl RawSocket {
         let inner = self.inner();
         // The header says where the packet goes; it has to be one that can be read, and to
         // be as long as it says.
-        let (src, dst, header_len): (IpAddr, IpAddr, usize) = match packet.first().map(|byte| byte >> 4) {
-            Some(4) => {
-                let header = ipv4::Header::parse(&packet, false).map_err(|_| Error::InvalidInput)?;
-                if header.total_len != packet.len() {
-                    return Err(Error::InvalidInput);
+        let (src, dst, header_len): (IpAddr, IpAddr, usize) =
+            match packet.first().map(|byte| byte >> 4) {
+                Some(4) => {
+                    let header =
+                        ipv4::Header::parse(&packet, false).map_err(|_| Error::InvalidInput)?;
+                    if header.total_len != packet.len() {
+                        return Err(Error::InvalidInput);
+                    }
+                    (header.src.into(), header.dst.into(), header.header_len)
                 }
-                (header.src.into(), header.dst.into(), header.header_len)
-            }
-            Some(6) => {
-                let header = ipv6::Header::parse(&packet).map_err(|_| Error::InvalidInput)?;
-                if header.total_len() != packet.len() {
-                    return Err(Error::InvalidInput);
+                Some(6) => {
+                    let header = ipv6::Header::parse(&packet).map_err(|_| Error::InvalidInput)?;
+                    if header.total_len() != packet.len() {
+                        return Err(Error::InvalidInput);
+                    }
+                    (header.src.into(), header.dst.into(), ipv6::HEADER_LEN)
                 }
-                (header.src.into(), header.dst.into(), ipv6::HEADER_LEN)
-            }
-            _ => return Err(Error::InvalidInput),
-        };
+                _ => return Err(Error::InvalidInput),
+            };
         let mut context = Context::new(inner, inner.time());
         let config = context.config.clone();
-        let result = ip::route(&config, dst, Some(src), None).and_then(|path| ip::send_whole(&mut context, &path, packet, header_len, Owner::Socket(shared.budget.clone())));
+        let result = ip::route(&config, dst, Some(src), None).and_then(|path| {
+            ip::send_whole(
+                &mut context,
+                &path,
+                packet,
+                header_len,
+                Owner::Socket(shared.budget.clone()),
+            )
+        });
         context.finish();
         result
     }

@@ -104,7 +104,10 @@ pub(crate) struct Neighbor {
 
 impl std::fmt::Debug for Neighbor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Neighbor").field("addr", &self.addr).field("link", &self.link()).finish()
+        f.debug_struct("Neighbor")
+            .field("addr", &self.addr)
+            .field("link", &self.link())
+            .finish()
     }
 }
 
@@ -122,7 +125,13 @@ impl Neighbor {
             confirmed: AtomicU64::new(0),
             used: AtomicU64::new(now.as_nanos()),
             gone: AtomicBool::new(false),
-            state: Mutex::new(State { phase: Phase::Idle, solicits: 0, due: None, parked: VecDeque::new(), router: false }),
+            state: Mutex::new(State {
+                phase: Phase::Idle,
+                solicits: 0,
+                due: None,
+                parked: VecDeque::new(),
+                router: false,
+            }),
         }
     }
 
@@ -157,7 +166,6 @@ impl Neighbor {
     pub fn is_gone(&self) -> bool {
         self.gone.load(Ordering::Acquire)
     }
-
 }
 
 /// The neighbors of an interface, until when there is no room for more of them, and whether
@@ -175,12 +183,23 @@ pub(crate) struct Cache {
 
 impl Cache {
     pub fn new(key: Key) -> Cache {
-        Cache { entries: RwLock::new(Entries { neighbors: HashMap::with_hasher(key), full_until: Instant::ZERO, removed: false }) }
+        Cache {
+            entries: RwLock::new(Entries {
+                neighbors: HashMap::with_hasher(key),
+                full_until: Instant::ZERO,
+                removed: false,
+            }),
+        }
     }
 
     /// The entry of a neighbor, if there is one.
     pub fn get(&self, addr: IpAddr) -> Option<Arc<Neighbor>> {
-        self.entries.read().unwrap_or_else(PoisonError::into_inner).neighbors.get(&addr).cloned()
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .neighbors
+            .get(&addr)
+            .cloned()
     }
 
     /// The entry of a neighbor; a new one if there was none. At the limit, an eighth of the
@@ -204,8 +223,12 @@ impl Cache {
             if entries.full_until > now {
                 return None;
             }
-            let mut idle: Vec<(u64, IpAddr)> =
-                entries.neighbors.values().filter(|neighbor| neighbor.state().parked.is_empty()).map(|neighbor| (neighbor.used.load(Ordering::Relaxed), neighbor.addr)).collect();
+            let mut idle: Vec<(u64, IpAddr)> = entries
+                .neighbors
+                .values()
+                .filter(|neighbor| neighbor.state().parked.is_empty())
+                .map(|neighbor| (neighbor.used.load(Ordering::Relaxed), neighbor.addr))
+                .collect();
             if idle.is_empty() {
                 entries.full_until = now + RETRANS;
                 return None;
@@ -229,7 +252,11 @@ impl Cache {
     /// room.
     fn remove(&self, neighbor: &Arc<Neighbor>) {
         let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
-        if entries.neighbors.get(&neighbor.addr).is_some_and(|known| Arc::ptr_eq(known, neighbor)) {
+        if entries
+            .neighbors
+            .get(&neighbor.addr)
+            .is_some_and(|known| Arc::ptr_eq(known, neighbor))
+        {
             entries.neighbors.remove(&neighbor.addr);
             neighbor.gone.store(true, Ordering::Release);
         }
@@ -237,19 +264,30 @@ impl Cache {
 
     /// How many neighbors are remembered.
     pub fn len(&self) -> usize {
-        self.entries.read().unwrap_or_else(PoisonError::into_inner).neighbors.len()
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .neighbors
+            .len()
     }
 
     /// Whether the interface was removed.
     fn is_removed(&self) -> bool {
-        self.entries.read().unwrap_or_else(PoisonError::into_inner).removed
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .removed
     }
 
     /// Takes every entry out, for an interface that is removed, and makes no more of them.
     fn clear(&self) -> Vec<Arc<Neighbor>> {
         let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         entries.removed = true;
-        entries.neighbors.drain().map(|(_, neighbor)| neighbor).collect()
+        entries
+            .neighbors
+            .drain()
+            .map(|(_, neighbor)| neighbor)
+            .collect()
     }
 }
 
@@ -273,7 +311,15 @@ pub(crate) fn remove(context: &mut Context<'_>, link: &super::Link) {
 /// group that the address names.
 pub(crate) fn fixed(iface: &Iface, next_hop: IpAddr) -> Option<Address> {
     match next_hop {
-        IpAddr::V4(addr) if addr.is_broadcast() || iface.addresses.iter().any(|prefix| prefix.broadcast() == Some(addr)) => Some(Address::BROADCAST),
+        IpAddr::V4(addr)
+            if addr.is_broadcast()
+                || iface
+                    .addresses
+                    .iter()
+                    .any(|prefix| prefix.broadcast() == Some(addr)) =>
+        {
+            Some(Address::BROADCAST)
+        }
         IpAddr::V4(addr) if addr.is_multicast() => Some(Address::of_ipv4_group(addr)),
         IpAddr::V6(addr) if addr.is_multicast() => Some(Address::of_ipv6_group(addr)),
         _ => None,
@@ -282,22 +328,52 @@ pub(crate) fn fixed(iface: &Iface, next_hop: IpAddr) -> Option<Address> {
 
 /// Writes the Ethernet header of a packet whose head has room for it, and hands the packet to
 /// the port.
-fn frame(context: &mut Context<'_>, iface: &Iface, port: usize, counted: bool, dst: Address, mut packet: Queued) {
-    let src = iface.link_address().expect("an Ethernet interface has a hardware address");
-    let kind = if packet.head[ethernet::HEADER_LEN] >> 4 == 4 { ethertype::IPV4 } else { ethertype::IPV6 };
-    ethernet::Header { dst, src, ethertype: kind }.emit(&mut packet.head);
+fn frame(
+    context: &mut Context<'_>,
+    iface: &Iface,
+    port: usize,
+    counted: bool,
+    dst: Address,
+    mut packet: Queued,
+) {
+    let src = iface
+        .link_address()
+        .expect("an Ethernet interface has a hardware address");
+    let kind = if packet.head[ethernet::HEADER_LEN] >> 4 == 4 {
+        ethertype::IPV4
+    } else {
+        ethertype::IPV6
+    };
+    ethernet::Header {
+        dst,
+        src,
+        ethertype: kind,
+    }
+    .emit(&mut packet.head);
     ip::push(context, iface, port, counted, packet);
 }
 
 /// Sends an IP packet to its next hop on an Ethernet interface: at once if the hardware
 /// address of the next hop is known or `link_dst` names one, and once the neighbor has
 /// answered otherwise.
-pub(crate) fn transmit(context: &mut Context<'_>, path: &ip::Path, port: usize, counted: bool, sender: Sender, link_dst: Option<Address>, packet: Queued) {
+pub(crate) fn transmit(
+    context: &mut Context<'_>,
+    path: &ip::Path,
+    port: usize,
+    counted: bool,
+    sender: Sender,
+    link_dst: Option<Address>,
+    packet: Queued,
+) {
     let iface = &path.interface;
     if let Some(dst) = link_dst.or_else(|| fixed(iface, path.next_hop)) {
         return frame(context, iface, port, counted, dst, packet);
     }
-    let link = iface.state.link.as_ref().expect("an Ethernet interface has a link");
+    let link = iface
+        .state
+        .link
+        .as_ref()
+        .expect("an Ethernet interface has a link");
     let now = context.now;
     // The entry that whoever sends keeps with its path, unless the interface has let it go.
     let fresh;
@@ -307,7 +383,11 @@ pub(crate) fn transmit(context: &mut Context<'_>, path: &ip::Path, port: usize, 
             let Some(found) = link.neighbors.entry(path.next_hop, now) else {
                 // No room to remember another neighbor, or the interface was removed after
                 // the path through it was found.
-                return context.dropped(if link.neighbors.is_removed() { DropReason::InterfaceRemoved } else { DropReason::Neighbor });
+                return context.dropped(if link.neighbors.is_removed() {
+                    DropReason::InterfaceRemoved
+                } else {
+                    DropReason::Neighbor
+                });
             };
             if kept.is_none() {
                 let _ = path.neighbor.set(found.clone());
@@ -325,7 +405,14 @@ pub(crate) fn transmit(context: &mut Context<'_>, path: &ip::Path, port: usize, 
             if state.phase == Phase::Idle {
                 state.phase = Phase::Delay;
                 state.due = Some(now + DELAY);
-                schedule(context.inner, now + DELAY, Event::Neighbor { iface: iface.id, addr: neighbor.addr });
+                schedule(
+                    context.inner,
+                    now + DELAY,
+                    Event::Neighbor {
+                        iface: iface.id,
+                        addr: neighbor.addr,
+                    },
+                );
             }
         }
         return frame(context, iface, port, counted, dst, packet);
@@ -337,7 +424,11 @@ pub(crate) fn transmit(context: &mut Context<'_>, path: &ip::Path, port: usize, 
     // for it.
     if neighbor.is_gone() {
         drop(state);
-        return context.dropped(if link.neighbors.is_removed() { DropReason::InterfaceRemoved } else { DropReason::Neighbor });
+        return context.dropped(if link.neighbors.is_removed() {
+            DropReason::InterfaceRemoved
+        } else {
+            DropReason::Neighbor
+        });
     }
     if state.parked.len() >= PARKED
         && let Some(oldest) = state.parked.pop_front()
@@ -346,13 +437,26 @@ pub(crate) fn transmit(context: &mut Context<'_>, path: &ip::Path, port: usize, 
         context.dropped(DropReason::Neighbor);
     }
     context.inner.memory.charge(charge as u64);
-    state.parked.push_back(Parked { packet, port, counted, sender, charge });
+    state.parked.push_back(Parked {
+        packet,
+        port,
+        counted,
+        sender,
+        charge,
+    });
     if state.phase != Phase::Incomplete {
         state.phase = Phase::Incomplete;
         state.solicits = 1;
         state.due = Some(now + RETRANS);
         drop(state);
-        schedule(context.inner, now + RETRANS, Event::Neighbor { iface: iface.id, addr: neighbor.addr });
+        schedule(
+            context.inner,
+            now + RETRANS,
+            Event::Neighbor {
+                iface: iface.id,
+                addr: neighbor.addr,
+            },
+        );
         solicit(context, iface, neighbor.addr, None);
     }
 }
@@ -362,47 +466,111 @@ pub(crate) fn transmit(context: &mut Context<'_>, path: &ip::Path, port: usize, 
 fn solicit(context: &mut Context<'_>, iface: &Arc<Iface>, target: IpAddr, known: Option<Address>) {
     match target {
         IpAddr::V4(target) => {
-            let Some(IpAddr::V4(sender)) = ip::select_source(&context.config, iface, IpAddr::V4(target)).filter(|_| iface.addresses.iter().any(|prefix| prefix.is_ipv4())) else { return };
+            let Some(IpAddr::V4(sender)) =
+                ip::select_source(&context.config, iface, IpAddr::V4(target))
+                    .filter(|_| iface.addresses.iter().any(|prefix| prefix.is_ipv4()))
+            else {
+                return;
+            };
             let request = arp::Packet {
                 operation: arp::Operation::Request,
-                sender_hardware: iface.link_address().expect("an Ethernet interface has a hardware address"),
+                sender_hardware: iface
+                    .link_address()
+                    .expect("an Ethernet interface has a hardware address"),
                 sender_protocol: sender,
                 target_hardware: Address::default(),
                 target_protocol: target,
             };
-            send_arp(context, iface, 0, known.unwrap_or(Address::BROADCAST), &request);
+            send_arp(
+                context,
+                iface,
+                0,
+                known.unwrap_or(Address::BROADCAST),
+                &request,
+            );
         }
         IpAddr::V6(target) => {
             // From an address of the interface, the one on the link first.
-            let own = |wanted: bool| iface.addresses.iter().filter_map(|prefix| match prefix.addr() {
-                IpAddr::V6(addr) if crate::address::is_link_local_v6(addr) == wanted => Some(addr),
-                _ => None,
-            }).next();
-            let Some(src) = own(true).or_else(|| own(false)) else { return };
-            let options = ndp::Options { source_link: iface.link_address(), ..ndp::Options::default() };
+            let own = |wanted: bool| {
+                iface
+                    .addresses
+                    .iter()
+                    .filter_map(|prefix| match prefix.addr() {
+                        IpAddr::V6(addr) if crate::address::is_link_local_v6(addr) == wanted => {
+                            Some(addr)
+                        }
+                        _ => None,
+                    })
+                    .next()
+            };
+            let Some(src) = own(true).or_else(|| own(false)) else {
+                return;
+            };
+            let options = ndp::Options {
+                source_link: iface.link_address(),
+                ..ndp::Options::default()
+            };
             let message = ndp::Message::NeighborSolicit { target, options };
-            let dst = if known.is_some() { target } else { ndp::solicited_node(target) };
+            let dst = if known.is_some() {
+                target
+            } else {
+                ndp::solicited_node(target)
+            };
             send_ndp(context, iface, src, dst, known, &message);
         }
     }
 }
 
 /// Sends an ARP packet to the hardware address `dst`.
-pub(crate) fn send_arp(context: &mut Context<'_>, iface: &Iface, port: usize, dst: Address, packet: &arp::Packet) {
+pub(crate) fn send_arp(
+    context: &mut Context<'_>,
+    iface: &Iface,
+    port: usize,
+    dst: Address,
+    packet: &arp::Packet,
+) {
     let mut head: SmallVec<[u8; 128]> = SmallVec::from_elem(0, ethernet::HEADER_LEN + arp::LEN);
-    let src = iface.link_address().expect("an Ethernet interface has a hardware address");
-    ethernet::Header { dst, src, ethertype: ethertype::ARP }.emit(&mut head);
+    let src = iface
+        .link_address()
+        .expect("an Ethernet interface has a hardware address");
+    ethernet::Header {
+        dst,
+        src,
+        ethertype: ethertype::ARP,
+    }
+    .emit(&mut head);
     packet.emit(&mut head[ethernet::HEADER_LEN..]);
-    let queued = Queued { head, body: SmallVec::new(), checksum: Checksum::Valid, gso: None, charge: 0, owner: None };
+    let queued = Queued {
+        head,
+        body: SmallVec::new(),
+        checksum: Checksum::Valid,
+        gso: None,
+        charge: 0,
+        owner: None,
+    };
     ip::push(context, iface, port, false, queued);
 }
 
 /// Sends a message of neighbor discovery from `src` to `dst` through `iface`; to the
 /// hardware address `link_dst` where one is given.
-pub(crate) fn send_ndp(context: &mut Context<'_>, iface: &Arc<Iface>, src: Ipv6Addr, dst: Ipv6Addr, link_dst: Option<Address>, message: &ndp::Message) {
+pub(crate) fn send_ndp(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    src: Ipv6Addr,
+    dst: Ipv6Addr,
+    link_dst: Option<Address>,
+    message: &ndp::Message,
+) {
     let mut body = Vec::new();
     message.emit(&mut body);
-    let checksum = ip::pseudo(IpAddr::V6(src), IpAddr::V6(dst), protocol::ICMPV6, body.len()).bytes(&body).checksum();
+    let checksum = ip::pseudo(
+        IpAddr::V6(src),
+        IpAddr::V6(dst),
+        protocol::ICMPV6,
+        body.len(),
+    )
+    .bytes(&body)
+    .checksum();
     body[2..4].copy_from_slice(&checksum.to_be_bytes());
     let mut egress = Egress::new(IpAddr::V6(dst), protocol::ICMPV6);
     // Whoever receives it sees by the hop limit that no router has passed it on (RFC 4861,
@@ -421,8 +589,21 @@ pub(crate) fn send_ndp(context: &mut Context<'_>, iface: &Arc<Iface>, src: Ipv6A
 /// whether it answers a question of this interface, which shows that the neighbor is
 /// reachable; `overriding` whether it may replace an address that is known. An entry is
 /// made only where `create` allows it. What waited for the address is sent.
-fn learn(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr, link: Address, solicited: bool, overriding: bool, create: bool) {
-    let cache = &iface.state.link.as_ref().expect("an Ethernet interface has a link").neighbors;
+fn learn(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    addr: IpAddr,
+    link: Address,
+    solicited: bool,
+    overriding: bool,
+    create: bool,
+) {
+    let cache = &iface
+        .state
+        .link
+        .as_ref()
+        .expect("an Ethernet interface has a link")
+        .neighbors;
     let now = context.now;
     let found = match cache.get(addr) {
         Some(neighbor) => Some(neighbor),
@@ -452,20 +633,34 @@ fn learn(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr, link: Addr
     drop(state);
     for waiting in parked {
         context.inner.memory.release(waiting.charge as u64);
-        frame(context, iface, waiting.port, waiting.counted, link, waiting.packet);
+        frame(
+            context,
+            iface,
+            waiting.port,
+            waiting.counted,
+            link,
+            waiting.packet,
+        );
     }
 }
 
 /// Does what is due for the neighbor `addr` of `iface`: asks again, or gives up.
 pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr) {
-    let Some(link) = iface.state.link.as_ref() else { return };
-    let Some(neighbor) = link.neighbors.get(addr) else { return };
+    let Some(link) = iface.state.link.as_ref() else {
+        return;
+    };
+    let Some(neighbor) = link.neighbors.get(addr) else {
+        return;
+    };
     let now = context.now;
     let mut state = neighbor.state();
     if state.due.is_none_or(|due| due > now) {
         return;
     }
-    let event = Event::Neighbor { iface: iface.id, addr };
+    let event = Event::Neighbor {
+        iface: iface.id,
+        addr,
+    };
     match state.phase {
         Phase::Idle => state.due = None,
         Phase::Incomplete | Phase::Probe if neighbor.fresh(now) && neighbor.link().is_some() => {
@@ -475,7 +670,11 @@ pub(crate) fn expire(context: &mut Context<'_>, iface: &Arc<Iface>, addr: IpAddr
         Phase::Incomplete | Phase::Probe if state.solicits < SOLICITS => {
             state.solicits += 1;
             state.due = Some(now + RETRANS);
-            let known = if state.phase == Phase::Probe { neighbor.link() } else { None };
+            let known = if state.phase == Phase::Probe {
+                neighbor.link()
+            } else {
+                None
+            };
             drop(state);
             schedule(context.inner, now + RETRANS, event);
             solicit(context, iface, addr, known);
@@ -525,13 +724,19 @@ fn answers_for(iface: &Iface, target: IpAddr, asker: Option<IpAddr>) -> bool {
     if iface.addresses.iter().any(|prefix| prefix.addr() == target) {
         return true;
     }
-    iface.any_address && asker.is_some_and(|asker| asker != target) && iface.proxy.iter().any(|prefix| prefix.contains(target))
+    iface.any_address
+        && asker.is_some_and(|asker| asker != target)
+        && iface.proxy.iter().any(|prefix| prefix.contains(target))
 }
 
 /// Takes an ARP packet that arrived on an Ethernet interface (RFC 826).
 pub(crate) fn arp_input(context: &mut Context<'_>, iface: &Arc<Iface>, port: usize, data: &[u8]) {
-    let Ok(packet) = arp::Packet::parse(data) else { return context.dropped(DropReason::LinkHeader) };
-    let own = iface.link_address().expect("an Ethernet interface has a hardware address");
+    let Ok(packet) = arp::Packet::parse(data) else {
+        return context.dropped(DropReason::LinkHeader);
+    };
+    let own = iface
+        .link_address()
+        .expect("an Ethernet interface has a hardware address");
     if packet.sender_hardware == own || !packet.sender_hardware.is_unicast() {
         return context.dropped(DropReason::LinkAddress);
     }
@@ -541,7 +746,10 @@ pub(crate) fn arp_input(context: &mut Context<'_>, iface: &Arc<Iface>, port: usi
     // A sender of no address asks whether one is free; one of many, or of the loopback
     // network, is no neighbor to remember.
     let address = packet.sender_protocol;
-    if !address.is_unspecified() && (!crate::address::valid_source_v4(address, false) || context.config.is_broadcast(address)) {
+    if !address.is_unspecified()
+        && (!crate::address::valid_source_v4(address, false)
+            || context.config.is_broadcast(address))
+    {
         return context.dropped(DropReason::IpSource);
     }
     let sender = (!address.is_unspecified()).then_some(IpAddr::V4(address));
@@ -551,7 +759,15 @@ pub(crate) fn arp_input(context: &mut Context<'_>, iface: &Arc<Iface>, port: usi
         // talks to this interface. An answer to a question of this interface shows that
         // the sender is reachable.
         let solicited = packet.operation == arp::Operation::Reply && packet.target_hardware == own;
-        learn(context, iface, sender, packet.sender_hardware, solicited, true, for_us);
+        learn(
+            context,
+            iface,
+            sender,
+            packet.sender_hardware,
+            solicited,
+            true,
+            for_us,
+        );
     }
     if for_us && packet.operation == arp::Operation::Request {
         let reply = arp::Packet {
@@ -568,16 +784,25 @@ pub(crate) fn arp_input(context: &mut Context<'_>, iface: &Arc<Iface>, port: usi
 /// Takes a neighbor solicitation or advertisement (RFC 4861, sections 7.1 and 7.2).
 pub(crate) fn ndp_input(context: &mut Context<'_>, packet: &Packet<'_>, message: &ndp::Message) {
     let iface = packet.iface;
-    let (IpAddr::V6(src), IpAddr::V6(dst)) = (packet.src, packet.dst) else { return };
-    let own = iface.link_address().expect("an Ethernet interface has a hardware address");
+    let (IpAddr::V6(src), IpAddr::V6(dst)) = (packet.src, packet.dst) else {
+        return;
+    };
+    let own = iface
+        .link_address()
+        .expect("an Ethernet interface has a hardware address");
     // A frame of this interface that the link brought back, as a bridge may: what it asks is
     // this interface's own question. And no hardware address that a message names is that
     // of a group, nor this interface's own.
     let options = match message {
-        ndp::Message::NeighborSolicit { options, .. } | ndp::Message::NeighborAdvert { options, .. } => options,
-        ndp::Message::RouterSolicit { options } | ndp::Message::RouterAdvert { options, .. } => options,
+        ndp::Message::NeighborSolicit { options, .. }
+        | ndp::Message::NeighborAdvert { options, .. } => options,
+        ndp::Message::RouterSolicit { options } | ndp::Message::RouterAdvert { options, .. } => {
+            options
+        }
     };
-    let mut named = [options.source_link, options.target_link].into_iter().flatten();
+    let mut named = [options.source_link, options.target_link]
+        .into_iter()
+        .flatten();
     if packet.link_src == Some(own) || named.any(|link| !link.is_unicast() || link == own) {
         return context.dropped(DropReason::LinkAddress);
     }
@@ -585,7 +810,9 @@ pub(crate) fn ndp_input(context: &mut Context<'_>, packet: &Packet<'_>, message:
         ndp::Message::NeighborSolicit { target, options } => {
             // One from the unspecified address is a host looking whether the address is
             // free: it carries no hardware address and goes to the group of the address.
-            if src.is_unspecified() && (options.source_link.is_some() || dst != ndp::solicited_node(*target)) {
+            if src.is_unspecified()
+                && (options.source_link.is_some() || dst != ndp::solicited_node(*target))
+            {
                 return context.dropped(DropReason::TransportHeader);
             }
             super::address::solicit_seen(context, iface, *target, src.is_unspecified());
@@ -598,25 +825,57 @@ pub(crate) fn ndp_input(context: &mut Context<'_>, packet: &Packet<'_>, message:
             }
             // The answer goes to whoever asked, or to everyone if the asker has no address
             // yet.
-            let options = ndp::Options { target_link: Some(own), ..ndp::Options::default() };
+            let options = ndp::Options {
+                target_link: Some(own),
+                ..ndp::Options::default()
+            };
             let router = iface.forwarding;
-            let advert = ndp::Message::NeighborAdvert { router, solicited: !src.is_unspecified(), overriding: true, target: *target, options };
-            let to = if src.is_unspecified() { crate::wire::mld::ALL_NODES } else { src };
-            let link_dst = if src.is_unspecified() { None } else { packet.link_src };
+            let advert = ndp::Message::NeighborAdvert {
+                router,
+                solicited: !src.is_unspecified(),
+                overriding: true,
+                target: *target,
+                options,
+            };
+            let to = if src.is_unspecified() {
+                crate::wire::mld::ALL_NODES
+            } else {
+                src
+            };
+            let link_dst = if src.is_unspecified() {
+                None
+            } else {
+                packet.link_src
+            };
             send_ndp(context, iface, *target, to, link_dst, &advert);
         }
-        ndp::Message::NeighborAdvert { router, solicited, overriding, target, options } => {
+        ndp::Message::NeighborAdvert {
+            router,
+            solicited,
+            overriding,
+            target,
+            options,
+        } => {
             // An answer to a question cannot have gone to a group.
             if *solicited && dst.is_multicast() {
                 return context.dropped(DropReason::TransportHeader);
             }
             super::address::advert_seen(context, iface, *target);
-            let cache = &iface.state.link.as_ref().expect("an Ethernet interface has a link").neighbors;
-            let Some(neighbor) = cache.get(IpAddr::V6(*target)) else { return };
+            let cache = &iface
+                .state
+                .link
+                .as_ref()
+                .expect("an Ethernet interface has a link")
+                .neighbors;
+            let Some(neighbor) = cache.get(IpAddr::V6(*target)) else {
+                return;
+            };
             // One that names no hardware address speaks of the one that is known; for a
             // neighbor whose address is not known yet it says nothing (RFC 4861, section
             // 7.2.5).
-            let Some(link) = options.target_link.or_else(|| neighbor.link()) else { return };
+            let Some(link) = options.target_link.or_else(|| neighbor.link()) else {
+                return;
+            };
             // An advertisement that may not replace the address that is known says at most
             // that this address is in doubt (RFC 4861, section 7.2.5).
             let known = neighbor.link();
@@ -625,7 +884,15 @@ pub(crate) fn ndp_input(context: &mut Context<'_>, packet: &Packet<'_>, message:
                 return;
             }
             let was_router = std::mem::replace(&mut neighbor.state().router, *router);
-            learn(context, iface, IpAddr::V6(*target), link, *solicited, true, false);
+            learn(
+                context,
+                iface,
+                IpAddr::V6(*target),
+                link,
+                *solicited,
+                true,
+                false,
+            );
             // A neighbor that has stopped being a router is no way out any more.
             if was_router && !*router {
                 super::router::not_a_router(context, iface, *target);
@@ -634,7 +901,9 @@ pub(crate) fn ndp_input(context: &mut Context<'_>, packet: &Packet<'_>, message:
         ndp::Message::RouterSolicit { options } | ndp::Message::RouterAdvert { options, .. } => {
             // A router advertises from its address on the link; an advertisement from
             // elsewhere is no advertisement, and teaches nothing (RFC 4861, section 6.1.2).
-            if matches!(message, ndp::Message::RouterAdvert { .. }) && !crate::address::is_link_local_v6(src) {
+            if matches!(message, ndp::Message::RouterAdvert { .. })
+                && !crate::address::is_link_local_v6(src)
+            {
                 return context.dropped(DropReason::IpSource);
             }
             // Whoever says what its hardware address is, is remembered by it.
@@ -642,7 +911,11 @@ pub(crate) fn ndp_input(context: &mut Context<'_>, packet: &Packet<'_>, message:
                 learn(context, iface, IpAddr::V6(src), link, false, true, true);
             }
             if matches!(message, ndp::Message::RouterAdvert { .. })
-                && let Some(neighbor) = iface.state.link.as_ref().and_then(|link| link.neighbors.get(IpAddr::V6(src)))
+                && let Some(neighbor) = iface
+                    .state
+                    .link
+                    .as_ref()
+                    .and_then(|link| link.neighbors.get(IpAddr::V6(src)))
             {
                 neighbor.state().router = true;
             }
@@ -663,8 +936,21 @@ mod tests {
     }
 
     fn park(neighbor: &Neighbor) {
-        let packet = Queued { head: SmallVec::new(), body: SmallVec::new(), checksum: Checksum::Valid, gso: None, charge: 0, owner: None };
-        neighbor.state().parked.push_back(Parked { packet, port: 0, counted: false, sender: Sender::Stack, charge: 0 });
+        let packet = Queued {
+            head: SmallVec::new(),
+            body: SmallVec::new(),
+            checksum: Checksum::Valid,
+            gso: None,
+            charge: 0,
+            owner: None,
+        };
+        neighbor.state().parked.push_back(Parked {
+            packet,
+            port: 0,
+            counted: false,
+            sender: Sender::Stack,
+            charge: 0,
+        });
     }
 
     #[test]
@@ -672,14 +958,21 @@ mod tests {
         let cache = Cache::new(Keys::new([2; 32]).tables);
         let now = Instant::from_secs(10);
         for index in 0..LIMIT as u32 {
-            cache.entry(host(index), now).unwrap().used.store(u64::from(index), Ordering::Relaxed);
+            cache
+                .entry(host(index), now)
+                .unwrap()
+                .used
+                .store(u64::from(index), Ordering::Relaxed);
         }
         // The one used least lately has a packet waiting for it.
         park(&cache.get(host(0)).unwrap());
         let evicted = cache.get(host(1)).unwrap();
         assert!(cache.entry(host(5000), now).is_some());
         assert_eq!(cache.len(), LIMIT - LIMIT / 8 + 1);
-        assert!(cache.get(host(0)).is_some(), "what has a packet waiting stays");
+        assert!(
+            cache.get(host(0)).is_some(),
+            "what has a packet waiting stays"
+        );
         assert!(cache.get(host(1)).is_none() && cache.get(host(LIMIT as u32 / 8)).is_none());
         assert!(cache.get(host(LIMIT as u32 / 8 + 1)).is_some());
         assert!(evicted.is_gone(), "whoever holds it looks again");

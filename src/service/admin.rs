@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     ffi::OsStr,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +30,7 @@ fn io_error(error: Error) -> io::Error {
 }
 
 fn has_error(error: &Error, code: u32) -> bool {
-    matches!(error, Error::Winapi(e) if e.raw_os_error() == Some(code as i32))
+    matches!(error, Error::Winapi(e) if e.raw_os_error() == Some(i32::from_ne_bytes(code.to_ne_bytes())))
 }
 
 fn settle(service: &Service, deadline: Instant) -> io::Result<ServiceStatus> {
@@ -83,7 +83,7 @@ fn install(config: &Path) -> io::Result<()> {
                 name: NAME.into(),
                 display_name: "BBR3 Edge Relay".into(),
                 service_type: ServiceType::OWN_PROCESS,
-                start_type: ServiceStartType::OnDemand,
+                start_type: ServiceStartType::AutoStart,
                 error_control: ServiceErrorControl::Normal,
                 executable_path: std::env::current_exe()?,
                 launch_arguments: vec![
@@ -101,7 +101,7 @@ fn install(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn manage(action: ServiceAction, config: &Path) -> io::Result<Value> {
+pub fn manage(action: ServiceAction, config: &Path) -> io::Result<Value> {
     if matches!(action, ServiceAction::Install) {
         install(config)?;
         return Ok(json!({"service":NAME,"action":"install","state":"installed"}));
@@ -156,4 +156,58 @@ pub(crate) fn manage(action: ServiceAction, config: &Path) -> io::Result<Value> 
         }
     }
     Ok(result)
+}
+
+/// Repair or remove a stale stopped `WinDivert` kernel driver SCM entry whose
+/// binary path points to a deleted directory (e.g. a removed `%TEMP%` test folder),
+/// allowing statically linked `WinDivert` to load the sibling `WinDivert64.sys`.
+pub fn heal_stale_windivert_driver() {
+    let Ok(self_exe) = std::env::current_exe() else {
+        return;
+    };
+    let local_sys = self_exe.with_file_name("WinDivert64.sys");
+    let Ok(manager) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+    else {
+        return;
+    };
+    let access = ServiceAccess::QUERY_STATUS
+        | ServiceAccess::QUERY_CONFIG
+        | ServiceAccess::CHANGE_CONFIG
+        | ServiceAccess::DELETE;
+    let Ok(service) = manager.open_service("WinDivert", access) else {
+        return;
+    };
+    let Ok(status) = service.query_status() else {
+        return;
+    };
+    if status.current_state != ServiceState::Stopped {
+        return;
+    }
+    let Ok(cfg) = service.query_config() else {
+        return;
+    };
+    let raw = cfg.executable_path.to_string_lossy();
+    let clean = raw
+        .strip_prefix(r"\??\")
+        .or_else(|| raw.strip_prefix(r"\\?\"))
+        .unwrap_or(&raw);
+    if Path::new(clean).is_file() {
+        return;
+    }
+    if local_sys.is_file() {
+        let nt_path = PathBuf::from(format!(r"\??\{}", local_sys.display()));
+        let _ = service.change_config(&ServiceInfo {
+            name: "WinDivert".into(),
+            display_name: "WinDivert".into(),
+            service_type: ServiceType::KERNEL_DRIVER,
+            start_type: ServiceStartType::OnDemand,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: nt_path,
+            launch_arguments: vec![],
+            dependencies: vec![],
+            account_name: None,
+            account_password: None,
+        });
+    }
+    let _ = service.delete();
 }

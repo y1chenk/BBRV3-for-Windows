@@ -29,13 +29,18 @@ pub(crate) struct Link {
 
 impl Link {
     pub fn new(key: Key) -> Link {
-        Link { neighbors: neighbor::Cache::new(key), probing: address::Probing::default() }
+        Link {
+            neighbors: neighbor::Cache::new(key),
+            probing: address::Probing::default(),
+        }
     }
 }
 
 impl std::fmt::Debug for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Link").field("neighbors", &self.neighbors.len()).finish()
+        f.debug_struct("Link")
+            .field("neighbors", &self.neighbors.len())
+            .finish()
     }
 }
 
@@ -85,7 +90,10 @@ struct Queue {
 impl Queue {
     /// When the first event is due, in nanoseconds; the largest number while there is none.
     fn first(&self) -> u64 {
-        self.by_time.keys().next().map_or(u64::MAX, |(at, _)| at.as_nanos())
+        self.by_time
+            .keys()
+            .next()
+            .map_or(u64::MAX, |(at, _)| at.as_nanos())
     }
 }
 
@@ -100,7 +108,11 @@ pub(crate) struct Timers {
 
 impl Timers {
     pub fn new() -> Timers {
-        Timers { queue: Mutex::new(Queue::default()), count: AtomicU64::new(0), next: AtomicU64::new(u64::MAX) }
+        Timers {
+            queue: Mutex::new(Queue::default()),
+            count: AtomicU64::new(0),
+            next: AtomicU64::new(u64::MAX),
+        }
     }
 
     /// When the first event is due.
@@ -154,7 +166,11 @@ pub(crate) fn expire(context: &mut Context<'_>) {
         }
         let event = {
             let mut queue = timers.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            let due = queue.by_time.first_key_value().filter(|((at, _), _)| *at <= context.now).map(|(key, event)| (*key, *event));
+            let due = queue
+                .by_time
+                .first_key_value()
+                .filter(|((at, _), _)| *at <= context.now)
+                .map(|(key, event)| (*key, *event));
             if let Some((key, event)) = due {
                 queue.by_time.remove(&key);
                 queue.by_event.remove(&event);
@@ -211,12 +227,21 @@ pub(crate) type Inbound<'a> = (&'a [u8], Address, Checksum, Option<Gso>);
 
 /// Takes a frame that arrived on an Ethernet interface. What it holds for the link layer is
 /// handled here; an IP packet is handed back.
-pub(crate) fn input<'f>(context: &mut Context<'_>, iface: &Arc<Iface>, port: usize, frame: &'f [u8], checksum: Checksum, gso: Option<Gso>) -> Option<Inbound<'f>> {
+pub(crate) fn input<'f>(
+    context: &mut Context<'_>,
+    iface: &Arc<Iface>,
+    port: usize,
+    frame: &'f [u8],
+    checksum: Checksum,
+    gso: Option<Gso>,
+) -> Option<Inbound<'f>> {
     let Ok(header) = ethernet::Header::parse(frame) else {
         context.dropped(DropReason::LinkHeader);
         return None;
     };
-    let own = iface.link_address().expect("an Ethernet interface has a hardware address");
+    let own = iface
+        .link_address()
+        .expect("an Ethernet interface has a hardware address");
     if header.dst != own && !header.dst.is_multicast() {
         context.dropped(DropReason::LinkAddress);
         return None;
@@ -232,14 +257,20 @@ pub(crate) fn input<'f>(context: &mut Context<'_>, iface: &Arc<Iface>, port: usi
             // the packet from here on.
             let link = ethernet::HEADER_LEN as u16;
             let checksum = match checksum {
-                Checksum::Partial { start, offset } if start >= link => Checksum::Partial { start: start - link, offset },
+                Checksum::Partial { start, offset } if start >= link => Checksum::Partial {
+                    start: start - link,
+                    offset,
+                },
                 Checksum::Partial { .. } => {
                     context.dropped(DropReason::LinkHeader);
                     return None;
                 }
                 other => other,
             };
-            let gso = gso.map(|gso| Gso { header_len: gso.header_len.saturating_sub(link), ..gso });
+            let gso = gso.map(|gso| Gso {
+                header_len: gso.header_len.saturating_sub(link),
+                ..gso
+            });
             Some((payload, header.src, checksum, gso))
         }
         _ => {

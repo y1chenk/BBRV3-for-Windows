@@ -30,6 +30,9 @@ pub struct Leg {
     gso_packets: Cell<usize>,
 }
 impl Leg {
+    ///
+    /// # Errors
+    /// Private stack interface, address or route initialization fails.
     pub fn new(
         address: IpAddr,
         now: Instant,
@@ -94,6 +97,34 @@ impl Leg {
     pub fn packet(&self, now: Instant, data: &[u8]) {
         self.port.input(now, [Received::borrowed(data)]);
     }
+    /// Zero-copy input into `vendor/tcpip` using a pinned UMEM or NUMA-slab `Bytes` owner.
+    pub fn packet_owned(&self, now: Instant, data: Bytes) {
+        self.port.input(now, [Received::owned(data)]);
+    }
+    /// Scatter-gather output directly from `vendor/tcpip` without intermediary `scratch: Vec<u8>`
+    /// serialization. The caller writes `p.head` and `p.body` directly into TX UMEM.
+    ///
+    /// # Errors
+    /// Packet length or segmentation is invalid, or the emitter fails.
+    pub fn output_direct(
+        &self,
+        now: Instant,
+        mut emit: impl FnMut(tcpip::Transmit<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        while let Some(batch) = self.port.take(now) {
+            for p in batch.iter_packets() {
+                let len = p.head.len() + p.body.iter().map(Bytes::len).sum::<usize>();
+                if p.gso.is_some() || len > self.mtu {
+                    return Err(io::Error::other("unexpected oversized raw IP segment"));
+                }
+                emit(p)?;
+            }
+        }
+        Ok(())
+    }
+    ///
+    /// # Errors
+    /// Packet encoding, segmentation or egress fails.
     pub fn output(
         &self,
         now: Instant,
@@ -148,6 +179,7 @@ struct WorkerMemory {
 /// Idle pool blocks have a separate reservation within the worker budget.
 pub struct TransportBudget(Rc<WorkerMemory>);
 impl TransportBudget {
+    #[must_use]
     pub fn new(bytes: u64, slots: usize, per_flow: u64) -> Self {
         let units = (bytes.saturating_sub((slots as u64).saturating_mul(MIN_LEASE)) / (256 << 10))
             .min(4) as usize;
@@ -178,6 +210,7 @@ impl TransportBudget {
         })
     }
 
+    #[must_use]
     pub fn leased_bytes(&self) -> u64 {
         self.0.leased.get()
     }
@@ -188,7 +221,7 @@ struct Lease {
     bytes: u64,
 }
 impl Lease {
-    fn leg_limit(&self) -> u64 {
+    const fn leg_limit(&self) -> u64 {
         (self.bytes - PENDING_BYTES) / 2
     }
     fn resize(&mut self, requested: u64) {
@@ -268,13 +301,18 @@ pub struct TcpBridge {
     accepting: Option<Accepted>,
     local: Option<TcpStream>,
     remote: TcpStream,
+    inbound: bool,
     up: Direction,
     down: Direction,
     lease: Lease,
+    stats: Arc<FlowStats>,
     sampled_at: Instant,
     rx_bytes: u64,
 }
 impl TcpBridge {
+    ///
+    /// # Errors
+    /// Transport admission, entropy or stack initialization fails.
     pub fn new(
         target: SocketAddr,
         wire_local: SocketAddr,
@@ -293,6 +331,9 @@ impl TcpBridge {
             mtu,
         )
     }
+    ///
+    /// # Errors
+    /// The worker budget is exhausted or TCP stack initialization fails.
     pub fn with_budget(
         target: SocketAddr,
         wire_local: SocketAddr,
@@ -342,7 +383,7 @@ impl TcpBridge {
             ..Default::default()
         };
         let listener = near.stack.tcp_listen(
-            Local::Addr(target.into()),
+            Local::Addr(target),
             ListenOptions {
                 connection: TcpOptions {
                     pacing: false,
@@ -354,10 +395,15 @@ impl TcpBridge {
                 backlog: 1,
             },
         )?;
-        let cc_seed = u64::from_le_bytes(seed[..8].try_into().unwrap());
+        let cc_seed = u64::from_le_bytes(
+            seed.first_chunk::<8>()
+                .copied()
+                .ok_or_else(|| io::Error::other("invalid random seed"))?,
+        );
+        let stats_for_cc = Arc::clone(&stats);
         let wan_opts = TcpOptions {
             congestion: Algorithm::Other(Arc::new(move |mss| {
-                Box::new(WanController::new(mss, cc_seed, stats.clone()))
+                Box::new(WanController::new(mss, cc_seed, stats_for_cc.clone()))
             })),
             quick_ack: true,
             pacing: true,
@@ -365,7 +411,7 @@ impl TcpBridge {
         };
         let remote = wan
             .stack
-            .tcp_connect(Some(wire_local.into()), target.into(), wan_opts)
+            .tcp_connect(Some(wire_local), target, wan_opts)
             .into_stream()?;
         remote.set_buffer_target(initial)?;
         Ok(Self {
@@ -375,7 +421,9 @@ impl TcpBridge {
             accepting: None,
             local: None,
             remote,
+            inbound: false,
             lease,
+            stats,
             sampled_at: now,
             rx_bytes: 0,
             up: Direction {
@@ -388,6 +436,122 @@ impl TcpBridge {
             },
         })
     }
+    /// Construct a shared Split-TCP + `BBRv3` bridge for an **inbound** external client
+    /// connection (`External Client -> Windows Server` or `Gateway Transit`), where the
+    /// WAN-facing listener enforces Google `BBRv3` congestion control and pacing while the
+    /// `near` leg dials the local server or backend target.
+    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    /// The worker budget is exhausted or either TCP leg cannot initialize.
+    pub fn for_inbound(
+        wan_listen_addr: SocketAddr,
+        near_src_addr: SocketAddr,
+        near_dst_addr: SocketAddr,
+        now: Instant,
+        stats: Arc<FlowStats>,
+        budget: &TransportBudget,
+        near_mtu: usize,
+        wan_mtu: usize,
+    ) -> io::Result<Self> {
+        let lease = budget.admit()?;
+        let leg_limit = lease.leg_limit();
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).map_err(io::Error::other)?;
+        let near = Leg::in_pool(
+            near_src_addr.ip(),
+            now,
+            seed,
+            leg_limit,
+            near_mtu,
+            lease.worker.pool.clone(),
+            false,
+        )?;
+        getrandom::fill(&mut seed).map_err(io::Error::other)?;
+        let wan = Leg::in_pool(
+            wan_listen_addr.ip(),
+            now,
+            seed,
+            leg_limit,
+            wan_mtu,
+            lease.worker.pool.clone(),
+            false,
+        )?;
+        let max = queue_target(
+            lease
+                .worker
+                .per_flow
+                .min(lease.worker.limit)
+                .saturating_sub(PENDING_BYTES)
+                / 2,
+        );
+        let initial = queue_target(leg_limit);
+        let opts = TcpOptions {
+            send_buffer: (16 * 1024, initial),
+            receive_buffer: (initial, max),
+            ecn: Ecn::Off,
+            fast_open: false,
+            user_timeout: Some(Duration::from_secs(120)),
+            ..Default::default()
+        };
+        let cc_seed = u64::from_le_bytes(
+            seed.first_chunk::<8>()
+                .copied()
+                .ok_or_else(|| io::Error::other("invalid random seed"))?,
+        );
+        let stats_for_cc = Arc::clone(&stats);
+        let wan_opts = TcpOptions {
+            congestion: Algorithm::Other(Arc::new(move |mss| {
+                Box::new(WanController::new(mss, cc_seed, stats_for_cc.clone()))
+            })),
+            quick_ack: true,
+            pacing: true,
+            ..opts
+        };
+        let listener = wan.stack.tcp_listen(
+            Local::Addr(wan_listen_addr),
+            ListenOptions {
+                connection: wan_opts,
+                handshake: Handshake::OnAccept,
+                backlog: 1,
+            },
+        )?;
+        let near_opts = TcpOptions {
+            pacing: false,
+            ..opts
+        };
+        let remote = near
+            .stack
+            .tcp_connect(Some(near_src_addr), near_dst_addr, near_opts)
+            .into_stream()?;
+        remote.set_buffer_target(initial)?;
+        Ok(Self {
+            near,
+            wan,
+            listener,
+            accepting: None,
+            local: None,
+            remote,
+            inbound: true,
+            lease,
+            stats,
+            sampled_at: now,
+            rx_bytes: 0,
+            up: Direction {
+                pending: VecDeque::with_capacity(32),
+                eof: false,
+            },
+            down: Direction {
+                pending: VecDeque::with_capacity(32),
+                eof: false,
+            },
+        })
+    }
+
+    pub const fn is_inbound(&self) -> bool {
+        self.inbound
+    }
+
     pub fn next_timer(&self) -> Option<Instant> {
         self.near
             .stack
@@ -405,21 +569,38 @@ impl TcpBridge {
         if elapsed < SAMPLE_INTERVAL {
             return Ok(());
         }
-        let wan = self.remote.info();
+        let wan = if self.inbound {
+            local.info()
+        } else {
+            self.remote.info()
+        };
         self.sampled_at = now;
         let received = wan.bytes_received.saturating_sub(self.rx_bytes);
         self.rx_bytes = wan.bytes_received;
+        let elapsed_ns = elapsed.as_nanos().max(1);
+        let rx_bps = u64::try_from(
+            u128::from(received)
+                .saturating_mul(8_000_000_000)
+                .checked_div(elapsed_ns)
+                .unwrap_or(0),
+        )
+        .unwrap_or(u64::MAX);
+        self.stats
+            .update_rx(wan.bytes_received, now.as_nanos() / 1_000, rx_bps);
         let rtt = wan.smoothed_rtt.unwrap_or_default().as_nanos();
         let tx_bdp = u128::from(wan.delivery_rate.unwrap_or(0)) * rtt / 1_000_000_000;
         let rx_bdp = u128::from(received) * rtt / elapsed.as_nanos();
         let send_window = tx_bdp
             .max(u128::from(wan.congestion_window))
             .min(u128::from(wan.peer_window));
-        let demand = send_window
-            .max(rx_bdp)
-            .saturating_mul(2)
-            .saturating_add(16 * u128::from(wan.mss))
-            .min(u128::from(u32::MAX)) as u64;
+        let demand = u64::try_from(
+            send_window
+                .max(rx_bdp)
+                .saturating_mul(2)
+                .saturating_add(16 * u128::from(wan.mss))
+                .min(u128::from(u32::MAX)),
+        )
+        .unwrap_or_else(|_| u64::from(u32::MAX));
         let wanted_leg = 2 * demand + QUANTUM;
         // Do not reclaim space backing outstanding bytes or an advertised receive window.
         let near = local.info();
@@ -439,6 +620,9 @@ impl TcpBridge {
         }
         Ok(())
     }
+    ///
+    /// # Errors
+    /// Accepting, tuning or transferring stream data fails.
     pub fn advance(&mut self, now: Instant) -> io::Result<()> {
         self.near.stack.advance(now);
         self.wan.stack.advance(now);
@@ -581,7 +765,7 @@ mod tests {
         };
         let stream = leg
             .stack
-            .tcp_connect(Some(local.into()), target.into(), opts)
+            .tcp_connect(Some(local), target, opts)
             .into_stream()
             .unwrap();
         let mut scratch = Vec::new();
@@ -648,7 +832,66 @@ mod tests {
             "[2001:db8::2]:443",
         ]);
     }
-    fn exercise_streams([app, source, target]: [&str; 3]) {
+    fn poll_accept(
+        listener: &tcpip::TcpListener,
+        accepting: &mut Option<Accepted>,
+        remote: &mut Option<TcpStream>,
+    ) {
+        if remote.is_some() {
+            return;
+        }
+        if accepting.is_none()
+            && let Ok(incoming) = listener.try_accept()
+        {
+            *accepting = Some(Box::pin(incoming.accept()));
+        }
+        if let Some(f) = accepting
+            && let Poll::Ready(stream) = f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        {
+            *remote = Some(stream.unwrap());
+            *accepting = None;
+        }
+    }
+
+    fn drain_stream(stream: &TcpStream, sink: &mut Vec<u8>) -> bool {
+        loop {
+            match stream.try_recv() {
+                Ok(Some(b)) if !b.is_empty() => sink.extend_from_slice(&b),
+                Ok(None) => return true,
+                Ok(Some(_)) | Err(tcpip::Error::WouldBlock) => return false,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    fn send_all_and_shutdown(stream: &TcpStream, buf: &mut Bytes, done: &mut bool) {
+        if *done {
+            return;
+        }
+        match stream.try_send(buf) {
+            Ok(_) | Err(tcpip::Error::WouldBlock) => {}
+            Err(e) => panic!("{e}"),
+        }
+        if buf.is_empty() {
+            stream.try_shutdown().unwrap();
+            *done = true;
+        }
+    }
+
+    struct StreamFixture {
+        app: Leg,
+        peer: Leg,
+        listener: tcpip::TcpListener,
+        bridge: TcpBridge,
+        client: TcpStream,
+        metrics: Metrics,
+        source: SocketAddr,
+        target: SocketAddr,
+        data: Vec<u8>,
+        response: Bytes,
+    }
+
+    fn stream_fixture([app, source, target]: [&str; 3]) -> StreamFixture {
         let app_addr: SocketAddr = app.parse().unwrap();
         let source: SocketAddr = source.parse().unwrap();
         let target: SocketAddr = target.parse().unwrap();
@@ -657,40 +900,95 @@ mod tests {
         let peer = Leg::new(target.ip(), Instant::ZERO, [5; 32], budget, 1500).unwrap();
         let listener = peer
             .stack
-            .tcp_listen(Local::Addr(target.into()), Default::default())
+            .tcp_listen(Local::Addr(target), ListenOptions::default())
             .unwrap();
         let stats = Arc::new(FlowStats::default());
         let metrics = Metrics::default();
         metrics.flows.insert((app_addr, target), stats.clone());
-        let mut bridge =
-            TcpBridge::new(target, source, Instant::ZERO, stats, budget, 1500).unwrap();
+        let bridge = TcpBridge::new(target, source, Instant::ZERO, stats, budget, 1500).unwrap();
         let client = app
             .stack
-            .tcp_connect(Some(app_addr.into()), target.into(), Default::default())
+            .tcp_connect(Some(app_addr), target, TcpOptions::default())
             .into_stream()
             .unwrap();
         let data: Vec<_> = (0u32..256_000)
-            .map(|n| (n.wrapping_mul(917) >> 3) as u8)
+            .map(|n| (n.wrapping_mul(917) >> 3).to_le_bytes()[0])
             .collect();
         let response = Bytes::from(
             (0..185_000u32)
-                .map(|n| n.wrapping_mul(31) as u8)
+                .map(|n| n.wrapping_mul(31).to_le_bytes()[0])
                 .collect::<Vec<_>>(),
         );
+        StreamFixture {
+            app,
+            peer,
+            listener,
+            bridge,
+            client,
+            metrics,
+            source,
+            target,
+            data,
+            response,
+        }
+    }
+
+    #[derive(Default)]
+    struct TestLoss {
+        seen: HashSet<u32>,
+        drops: usize,
+    }
+
+    fn emit_test_wan(
+        bridge: &TcpBridge,
+        scratch: &mut Vec<u8>,
+        outward: &mut VecDeque<(u64, Vec<u8>)>,
+        tick: u64,
+        endpoints: (SocketAddr, SocketAddr),
+        loss: &mut TestLoss,
+    ) {
+        let now = Instant::from_millis(tick);
+        bridge
+            .wan
+            .output(now, scratch, |b| {
+                let seg = parse(b).unwrap();
+                assert_eq!((seg.src, seg.dst), endpoints);
+                if !seg.payload.is_empty()
+                    && loss.seen.insert(seg.tcp.sequence_number())
+                    && matches!(loss.seen.len(), 23 | 73)
+                {
+                    loss.drops += 1;
+                    return Ok(());
+                }
+                outward.push_back((tick + 50, b.to_vec()));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn exercise_streams(addresses: [&str; 3]) {
+        let StreamFixture {
+            app,
+            peer,
+            listener,
+            mut bridge,
+            client,
+            metrics,
+            source,
+            target,
+            data,
+            response,
+        } = stream_fixture(addresses);
         let mut request = Bytes::copy_from_slice(&data);
         let mut reply = response.clone();
-        let mut received = Vec::new();
-        let mut returned = Vec::new();
-        let mut scratch = Vec::new();
-        let mut held = Vec::new();
-        let mut remote = None::<TcpStream>;
-        let mut accepting = None::<Accepted>;
+        let (mut received, mut returned, mut scratch, mut held) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut remote, mut accepting) = (None::<TcpStream>, None::<Accepted>);
         let mut outward = VecDeque::<(u64, Vec<u8>)>::new();
         let mut inward = VecDeque::<(u64, Vec<u8>)>::new();
-        let mut original_packets = HashSet::new();
+        let mut loss = TestLoss::default();
         let (mut admitted, mut sent_fin, mut peer_eof, mut replied, mut client_eof) =
             (false, false, false, false, false);
-        let mut drops = 0;
         for tick in 0..20_000u64 {
             let now = Instant::from_millis(tick);
             app.stack.advance(now);
@@ -703,78 +1001,34 @@ mod tests {
                 let seg = parse(&bytes).unwrap();
                 if !admitted {
                     assert!(seg.tcp.syn() && seg.tcp.ack());
-                    assert!(!held.is_empty());
+                    assert_ne!(held, [] as [u8; 0]);
                     assert!(tick >= 100);
                     bridge.near.packet(now, &held);
                     admitted = true;
                 }
                 bridge.wan.packet(now, &bytes);
             }
-            if remote.is_none() {
-                if accepting.is_none()
-                    && let Ok(incoming) = listener.try_accept()
-                {
-                    accepting = Some(Box::pin(incoming.accept()));
-                }
-                if let Some(f) = &mut accepting
-                    && let Poll::Ready(stream) =
-                        f.as_mut().poll(&mut Context::from_waker(Waker::noop()))
-                {
-                    remote = Some(stream.unwrap());
-                    accepting = None;
-                }
-            }
-            if admitted && client.info().state == tcpip::tcp::State::Established && !sent_fin {
-                match client.try_send(&mut request) {
-                    Ok(_) | Err(tcpip::Error::WouldBlock) => {}
-                    Err(e) => panic!("{e}"),
-                }
-                if request.is_empty() {
-                    client.try_shutdown().unwrap();
-                    sent_fin = true;
-                }
+            poll_accept(&listener, &mut accepting, &mut remote);
+            if admitted && client.info().state == tcpip::tcp::State::Established {
+                send_all_and_shutdown(&client, &mut request, &mut sent_fin);
             }
             if let Some(remote) = &remote {
-                while !peer_eof {
-                    match remote.try_recv() {
-                        Ok(Some(b)) if !b.is_empty() => received.extend_from_slice(&b),
-                        Ok(None) => peer_eof = true,
-                        Ok(Some(_)) | Err(tcpip::Error::WouldBlock) => break,
-                        Err(e) => panic!("{e}"),
-                    }
+                if !peer_eof {
+                    peer_eof = drain_stream(remote, &mut received);
                 }
-                if peer_eof && !replied {
+                if peer_eof {
                     assert_eq!(received, data);
-                    match remote.try_send(&mut reply) {
-                        Ok(_) | Err(tcpip::Error::WouldBlock) => {}
-                        Err(e) => panic!("{e}"),
-                    }
-                    if reply.is_empty() {
-                        remote.try_shutdown().unwrap();
-                        replied = true;
-                    }
+                    send_all_and_shutdown(remote, &mut reply, &mut replied);
                 }
             }
-            if sent_fin {
-                loop {
-                    match client.try_recv() {
-                        Ok(Some(b)) if !b.is_empty() => returned.extend_from_slice(&b),
-                        Ok(None) => {
-                            client_eof = true;
-                            break;
-                        }
-                        Ok(Some(_)) | Err(tcpip::Error::WouldBlock) => break,
-                        Err(e) => panic!("{e}"),
-                    }
-                }
-            }
-            if client_eof {
+            if sent_fin && drain_stream(&client, &mut returned) {
+                client_eof = true;
                 break;
             }
             bridge.advance(now).unwrap();
             app.output(now, &mut scratch, |b| {
                 if admitted {
-                    bridge.near.packet(now, b)
+                    bridge.near.packet(now, b);
                 } else if held.is_empty() {
                     held.extend_from_slice(b);
                 }
@@ -789,47 +1043,168 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            bridge
-                .wan
-                .output(now, &mut scratch, |b| {
-                    let seg = parse(b).unwrap();
-                    assert_eq!((seg.src, seg.dst), (source, target));
-                    if !seg.payload.is_empty()
-                        && original_packets.insert(seg.tcp.sequence_number())
-                        && matches!(original_packets.len(), 23 | 73)
-                    {
-                        drops += 1;
-                        return Ok(());
-                    }
-                    outward.push_back((tick + 50, b.to_vec()));
-                    Ok(())
-                })
-                .unwrap();
+            emit_test_wan(
+                &bridge,
+                &mut scratch,
+                &mut outward,
+                tick,
+                (source, target),
+                &mut loss,
+            );
             peer.output(now, &mut scratch, |b| {
                 inward.push_back((tick + 50, b.to_vec()));
                 Ok(())
             })
             .unwrap();
         }
+        assert_stream_completion(
+            (admitted, peer_eof, client_eof),
+            &received,
+            &returned,
+            &response,
+            &bridge,
+            loss.drops,
+        );
+        assert_stream_metrics(&metrics, data.len() as u64);
+    }
+
+    fn assert_stream_completion(
+        flags: (bool, bool, bool),
+        received: &[u8],
+        returned: &[u8],
+        response: &Bytes,
+        bridge: &TcpBridge,
+        drops: usize,
+    ) {
+        let (admitted, peer_eof, client_eof) = flags;
         assert!(
             admitted && peer_eof && client_eof,
             "admitted={admitted} peer_eof={peer_eof} client_eof={client_eof} received={} returns={} drops={drops}",
             received.len(),
             returned.len()
         );
-        assert_eq!(returned, response);
+        assert_eq!(returned, response.as_ref());
         assert!(
             bridge.near.gso_packets.get() > 0,
             "exercise the software segmentation path"
         );
         assert_eq!(drops, 2);
+    }
+
+    fn assert_stream_metrics(metrics: &Metrics, payload_len: u64) {
         let snapshot = metrics.json();
         let flow = &snapshot["flows"][0];
-        assert_eq!(
-            flow["acked_payload_bytes"].as_u64(),
-            Some(data.len() as u64)
-        );
+        assert_eq!(flow["acked_payload_bytes"].as_u64(), Some(payload_len));
         assert!(flow["btl_bw_bps"].as_u64().unwrap() > 0);
         assert!(flow["rtprop_us"].as_u64().unwrap() >= 100_000);
+    }
+
+    fn forward_leg_pair(src: &Leg, dst: &Leg, now: Instant, scratch: &mut Vec<u8>) {
+        src.output(now, scratch, |b| {
+            dst.packet_owned(now, Bytes::copy_from_slice(b));
+            Ok(())
+        })
+        .unwrap();
+        dst.output_direct(now, |t| {
+            let mut assembled = Vec::with_capacity(1500);
+            assembled.extend_from_slice(t.head);
+            for p in t.body {
+                assembled.extend_from_slice(p);
+            }
+            src.packet_owned(now, Bytes::from(assembled));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn pump_chunked(stream: &TcpStream, payload: &[u8], sent: &mut usize) {
+        if *sent >= payload.len() {
+            return;
+        }
+        let mut chunk = Bytes::copy_from_slice(&payload[*sent..(*sent + 4096).min(payload.len())]);
+        if let Ok(n) = stream.try_send(&mut chunk) {
+            *sent += n;
+            if *sent == payload.len() {
+                let _ = stream.try_shutdown();
+            }
+        }
+    }
+
+    #[test]
+    fn inbound_bridge_transfers_both_directions_with_owned_bytes_and_direct_emit() {
+        use std::net::Ipv4Addr;
+
+        let ext_client = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 99), 52001));
+        let server_listen = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 10), 443));
+        let metrics = Arc::new(Metrics::default());
+        let stats = Arc::new(FlowStats::default());
+        stats
+            .inbound
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let budget = TransportBudget::new(8 << 20, 4, 4 << 20);
+
+        let ext = Leg::new(ext_client.ip(), Instant::ZERO, [11; 32], 4 << 20, 1500).unwrap();
+        let srv = Leg::new(server_listen.ip(), Instant::ZERO, [22; 32], 4 << 20, 1500).unwrap();
+        let srv_listener = srv
+            .stack
+            .tcp_listen(Local::Addr(server_listen), ListenOptions::default())
+            .unwrap();
+        let ext_stream = ext
+            .stack
+            .tcp_connect(Some(ext_client), server_listen, TcpOptions::default())
+            .into_stream()
+            .unwrap();
+
+        let mut bridge = TcpBridge::for_inbound(
+            server_listen,
+            ext_client,
+            server_listen,
+            Instant::ZERO,
+            stats,
+            &budget,
+            1500,
+            1500,
+        )
+        .unwrap();
+        assert!(bridge.is_inbound());
+
+        let (mut srv_stream, mut accepting) = (None, None);
+        let payload_up: Vec<u8> = (0u32..(128 * 1024))
+            .map(|i| u8::try_from(i % 251).expect("modulo 251 fits u8"))
+            .collect();
+        let payload_down: Vec<u8> = (0u32..(128 * 1024))
+            .map(|i| u8::try_from((i * 7) % 251).expect("modulo 251 fits u8"))
+            .collect();
+        let (mut up_sent, mut down_sent) = (0usize, 0usize);
+        let (mut srv_recv, mut ext_recv) = (Vec::new(), Vec::new());
+        let (mut up_eof, mut down_eof) = (false, false);
+        let mut scratch = Vec::with_capacity(2048);
+
+        for tick in 0..8000u64 {
+            let now = Instant::from_millis(tick);
+            ext.stack.advance(now);
+            srv.stack.advance(now);
+            bridge.advance(now).unwrap();
+            poll_accept(&srv_listener, &mut accepting, &mut srv_stream);
+            pump_chunked(&ext_stream, &payload_up, &mut up_sent);
+            if let Some(s) = &srv_stream {
+                if !up_eof {
+                    up_eof = drain_stream(s, &mut srv_recv);
+                }
+                pump_chunked(s, &payload_down, &mut down_sent);
+            }
+            if !down_eof {
+                down_eof = drain_stream(&ext_stream, &mut ext_recv);
+            }
+            forward_leg_pair(&ext, &bridge.wan, now, &mut scratch);
+            forward_leg_pair(&srv, &bridge.near, now, &mut scratch);
+            if up_eof && down_eof {
+                break;
+            }
+        }
+        assert!(up_eof && down_eof);
+        assert_eq!(srv_recv, payload_up);
+        assert_eq!(ext_recv, payload_down);
+        let _ = metrics;
     }
 }

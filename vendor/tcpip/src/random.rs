@@ -31,7 +31,10 @@ impl Key {
     /// the key that all periods share.
     pub fn derive(&self, number: u64) -> Key {
         let number = number.to_be_bytes();
-        let (low, high) = (self.hash_parts(&[&[0], &number]), self.hash_parts(&[&[1], &number]));
+        let (low, high) = (
+            self.hash_parts(&[&[0], &number]),
+            self.hash_parts(&[&[1], &number]),
+        );
         let mut key = [0u8; 16];
         key[..8].copy_from_slice(&low.to_be_bytes());
         key[8..].copy_from_slice(&high.to_be_bytes());
@@ -194,13 +197,27 @@ mod tests {
     fn every_use_of_a_seed_has_a_key_of_its_own() {
         let keys = Keys::new([1; 32]);
         let all = [
-            keys.tables, keys.sequence, keys.timestamp, keys.port_offset, keys.port_step, keys.flow_label, keys.fragment, keys.cookie,
-            keys.fast_open, keys.interface,
+            keys.tables,
+            keys.sequence,
+            keys.timestamp,
+            keys.port_offset,
+            keys.port_step,
+            keys.flow_label,
+            keys.fragment,
+            keys.cookie,
+            keys.fast_open,
+            keys.interface,
         ];
         let hashes: HashSet<u64> = all.iter().map(|key| key.hash(b"the same bytes")).collect();
         assert_eq!(hashes.len(), all.len());
-        assert_ne!(keys.cookie.derive(1).hash(b"x"), keys.cookie.derive(2).hash(b"x"));
-        assert_eq!(keys.cookie.derive(1).hash(b"x"), keys.cookie.derive(1).hash(b"x"));
+        assert_ne!(
+            keys.cookie.derive(1).hash(b"x"),
+            keys.cookie.derive(2).hash(b"x")
+        );
+        assert_eq!(
+            keys.cookie.derive(1).hash(b"x"),
+            keys.cookie.derive(1).hash(b"x")
+        );
     }
 
     #[test]

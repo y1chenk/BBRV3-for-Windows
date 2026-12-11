@@ -31,6 +31,7 @@ pub use capture::{Capture, Captured, Direction};
 #[cfg(feature = "tokio")]
 pub use drive::{drive, output};
 pub use error::{Error, Result};
+pub use ip::hook::{Hook, Verdict};
 pub use link::address::AddressStatus;
 pub use link::router::RouterAdvertisements;
 pub use port::{Data, Outgoing, Outlet, Port, Received, Transmit};
@@ -41,7 +42,6 @@ pub use socket::raw::{RawPacket, RawSocket};
 pub use socket::tcp::{Connect, Incoming, Reject, TcpListener, TcpStream, Unreachable};
 pub use socket::udp::UdpSocket;
 pub use stack::{Builder, Clock, Connection, Interface, InterfaceBuilder, Offload, Route, Stack};
-pub use ip::hook::{Hook, Verdict};
 pub use stats::{DropReason, IcmpCounts, IpCounts, Stats, TcpCounts, Traffic, UdpCounts};
 pub use tcp::{Handshake, ListenOptions, Local, TcpOptions};
 pub use time::Instant;

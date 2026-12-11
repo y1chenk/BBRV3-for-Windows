@@ -25,7 +25,14 @@ pub struct Reno {
 impl Reno {
     /// Reno for packets of `mss` bytes.
     pub fn new(mss: u32) -> Reno {
-        Reno { mss, window: initial_window(mss), threshold: u32::MAX, credit: 0, before: None, reduction: None }
+        Reno {
+            mss,
+            window: initial_window(mss),
+            threshold: u32::MAX,
+            credit: 0,
+            before: None,
+            reduction: None,
+        }
     }
 }
 
@@ -141,36 +148,80 @@ mod tests {
     }
 
     fn ack(reno: &mut Reno, acked: u32) {
-        let sample = RateSample { delivered: acked, acked, ..RateSample::default() };
+        let sample = RateSample {
+            delivered: acked,
+            acked,
+            ..RateSample::default()
+        };
         reno.on_ack(Instant::ZERO, &sample, &sender(reno.window()));
     }
 
     #[test]
     fn the_window_grows_fast_then_slowly_and_halves_on_loss() {
         let mut reno = Reno::new(1000);
-        assert_eq!((reno.window(), reno.slow_start_threshold()), (10_000, u32::MAX));
+        assert_eq!(
+            (reno.window(), reno.slow_start_threshold()),
+            (10_000, u32::MAX)
+        );
         ack(&mut reno, 10_000);
-        assert_eq!(reno.window(), 20_000, "slow start doubles the window in a round trip");
+        assert_eq!(
+            reno.window(),
+            20_000,
+            "slow start doubles the window in a round trip"
+        );
         reno.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(20_000));
         reno.on_recovered(Instant::ZERO, false);
-        assert_eq!((reno.window(), reno.slow_start_threshold()), (10_000, 10_000));
+        assert_eq!(
+            (reno.window(), reno.slow_start_threshold()),
+            (10_000, 10_000)
+        );
         for _ in 0..10 {
             ack(&mut reno, 1000);
         }
-        assert_eq!(reno.window(), 11_000, "a window of acknowledgments adds a packet");
+        assert_eq!(
+            reno.window(),
+            11_000,
+            "a window of acknowledgments adds a packet"
+        );
         // A timeout with nothing left in flight: one packet.
-        reno.on_congestion(Instant::ZERO, CongestionEvent::Timeout { repeated: false }, &Sender { in_flight: 0, ..sender(11_000) });
+        reno.on_congestion(
+            Instant::ZERO,
+            CongestionEvent::Timeout { repeated: false },
+            &Sender {
+                in_flight: 0,
+                ..sender(11_000)
+            },
+        );
         assert_eq!((reno.window(), reno.slow_start_threshold()), (1000, 5500));
         // The timer runs out again with nothing acknowledged, on a path that takes smaller
         // packets by now: one of those, and the threshold stands.
-        reno.on_congestion(Instant::ZERO, CongestionEvent::Timeout { repeated: true }, &Sender { in_flight: 0, mss: 600, ..sender(1000) });
+        reno.on_congestion(
+            Instant::ZERO,
+            CongestionEvent::Timeout { repeated: true },
+            &Sender {
+                in_flight: 0,
+                mss: 600,
+                ..sender(1000)
+            },
+        );
         assert_eq!((reno.window(), reno.slow_start_threshold()), (600, 5500));
-        reno.on_congestion(Instant::ZERO, CongestionEvent::Timeout { repeated: true }, &Sender { in_flight: 0, ..sender(1000) });
+        reno.on_congestion(
+            Instant::ZERO,
+            CongestionEvent::Timeout { repeated: true },
+            &Sender {
+                in_flight: 0,
+                ..sender(1000)
+            },
+        );
         assert_eq!((reno.window(), reno.slow_start_threshold()), (1000, 5500));
         ack(&mut reno, 6000);
         assert_eq!(reno.window(), 5500, "slow start ends at the threshold");
         reno.on_congestion(Instant::ZERO, CongestionEvent::Ecn, &sender(1500));
-        assert_eq!(reno.slow_start_threshold(), 2000, "the threshold is never below two packets");
+        assert_eq!(
+            reno.slow_start_threshold(),
+            2000,
+            "the threshold is never below two packets"
+        );
     }
 
     #[test]
@@ -180,13 +231,37 @@ mod tests {
         reno.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(20_000));
         assert_eq!(reno.slow_start_threshold(), 10_000);
         // Two packets delivered while nineteen and then eighteen are in flight: one may go.
-        let delivered = RateSample { delivered: 1000, ..RateSample::default() };
-        reno.on_ack(Instant::ZERO, &delivered, &Sender { in_flight: 18_000, ..sender(20_000) });
+        let delivered = RateSample {
+            delivered: 1000,
+            ..RateSample::default()
+        };
+        reno.on_ack(
+            Instant::ZERO,
+            &delivered,
+            &Sender {
+                in_flight: 18_000,
+                ..sender(20_000)
+            },
+        );
         assert_eq!(reno.window(), 18_500);
-        reno.on_ack(Instant::ZERO, &delivered, &Sender { in_flight: 17_000, ..sender(20_000) });
+        reno.on_ack(
+            Instant::ZERO,
+            &delivered,
+            &Sender {
+                in_flight: 17_000,
+                ..sender(20_000)
+            },
+        );
         assert_eq!(reno.window(), 18_000);
         reno.on_sent(Instant::ZERO, 1000, &sender(17_000));
-        reno.on_ack(Instant::ZERO, &delivered, &Sender { in_flight: 17_000, ..sender(20_000) });
+        reno.on_ack(
+            Instant::ZERO,
+            &delivered,
+            &Sender {
+                in_flight: 17_000,
+                ..sender(20_000)
+            },
+        );
         assert_eq!(reno.window(), 17_500);
         reno.on_recovered(Instant::ZERO, false);
         assert_eq!(reno.window(), 10_000, "the repair ends at the threshold");
@@ -195,8 +270,19 @@ mod tests {
     #[test]
     fn a_window_that_was_not_used_does_not_grow() {
         let mut reno = Reno::new(1000);
-        let limited = Sender { window_limited: false, ..sender(2000) };
-        reno.on_ack(Instant::ZERO, &RateSample { delivered: 5000, acked: 5000, ..RateSample::default() }, &limited);
+        let limited = Sender {
+            window_limited: false,
+            ..sender(2000)
+        };
+        reno.on_ack(
+            Instant::ZERO,
+            &RateSample {
+                delivered: 5000,
+                acked: 5000,
+                ..RateSample::default()
+            },
+            &limited,
+        );
         assert_eq!(reno.window(), 10_000);
     }
 
@@ -204,17 +290,36 @@ mod tests {
     fn a_congestion_that_was_none_is_undone() {
         let mut reno = Reno::new(1000);
         ack(&mut reno, 30_000);
-        reno.on_congestion(Instant::ZERO, CongestionEvent::Timeout { repeated: false }, &Sender { in_flight: 0, ..sender(40_000) });
+        reno.on_congestion(
+            Instant::ZERO,
+            CongestionEvent::Timeout { repeated: false },
+            &Sender {
+                in_flight: 0,
+                ..sender(40_000)
+            },
+        );
         assert_eq!(reno.window(), 1000);
         reno.on_recovered(Instant::ZERO, true);
-        assert_eq!((reno.window(), reno.slow_start_threshold()), (40_000, u32::MAX));
+        assert_eq!(
+            (reno.window(), reno.slow_start_threshold()),
+            (40_000, u32::MAX)
+        );
         // Found out after the repair has ended.
         reno.on_congestion(Instant::ZERO, CongestionEvent::Loss, &sender(40_000));
         reno.on_recovered(Instant::ZERO, false);
-        assert_eq!((reno.window(), reno.slow_start_threshold()), (20_000, 20_000));
+        assert_eq!(
+            (reno.window(), reno.slow_start_threshold()),
+            (20_000, 20_000)
+        );
         reno.on_recovered(Instant::ZERO, true);
-        assert_eq!((reno.window(), reno.slow_start_threshold()), (40_000, u32::MAX));
+        assert_eq!(
+            (reno.window(), reno.slow_start_threshold()),
+            (40_000, u32::MAX)
+        );
         reno.on_idle(Instant::ZERO, Duration::from_secs(700));
-        assert_eq!((reno.window(), reno.slow_start_threshold()), (10_000, u32::MAX));
+        assert_eq!(
+            (reno.window(), reno.slow_start_threshold()),
+            (10_000, u32::MAX)
+        );
     }
 }

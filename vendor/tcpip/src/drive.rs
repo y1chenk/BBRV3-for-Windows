@@ -16,7 +16,12 @@ use crate::time::Instant;
 pub trait Read {
     /// Waits for frames, and hands every frame that is ready to `port` in one batch, at the
     /// moment `clock` reads when they have arrived. Returns how many frames those were.
-    fn poll_read(&mut self, cx: &mut Context<'_>, port: &Port, clock: &Clock) -> Poll<io::Result<usize>>;
+    fn poll_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        port: &Port,
+        clock: &Clock,
+    ) -> Poll<io::Result<usize>>;
 }
 
 /// A writing end of a device, as [`drive`] and [`output`] use it.
@@ -66,7 +71,11 @@ struct Output<W> {
 
 impl<W: Write> Output<W> {
     fn new(port: &Port, writer: W) -> Output<W> {
-        Output { outlet: port.outlet(), writer, held: None }
+        Output {
+            outlet: port.outlet(),
+            writer,
+            held: None,
+        }
     }
 
     /// Whether the device has everything the writer was handed: the lanes of those packets
@@ -110,7 +119,9 @@ struct Slice {
 
 impl Slice {
     fn new() -> Slice {
-        Slice { since: std::time::Instant::now() }
+        Slice {
+            since: std::time::Instant::now(),
+        }
     }
 
     /// The task is about to wait, which frees its thread.
@@ -132,7 +143,12 @@ impl Slice {
 }
 
 fn clock_of(port: &Port) -> io::Result<Clock> {
-    port.stack().clock().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a stack that is driven needs a clock: see Builder::clock"))
+    port.stack().clock().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a stack that is driven needs a clock: see Builder::clock",
+        )
+    })
 }
 
 /// Drives `port` with the two ends of a device until the device fails or the interface is
@@ -188,14 +204,16 @@ pub async fn drive<R: Read, W: Write>(port: Port, mut reader: R, writer: W) -> i
             // write, if there are any: they write while it reads on. After any other round it
             // writes them itself, which takes less than waking another task does.
             let busy = read == READS;
-            let wrote = if (busy || frames >= FRAMES) && output.held.is_none() && output.outlet.hand_over() {
-                Wrote::Left
-            } else {
-                match output.write(cx, &clock) {
-                    Ok(wrote) => wrote,
-                    Err(error) => break Poll::Ready(Err(error)),
-                }
-            };
+            let wrote =
+                if (busy || frames >= FRAMES) && output.held.is_none() && output.outlet.hand_over()
+                {
+                    Wrote::Left
+                } else {
+                    match output.write(cx, &clock) {
+                        Ok(wrote) => wrote,
+                        Err(error) => break Poll::Ready(Err(error)),
+                    }
+                };
             if busy || matches!(wrote, Wrote::More) {
                 // There may be more of either: go round again, unless other tasks have
                 // waited for the thread long enough.

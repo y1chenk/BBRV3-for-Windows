@@ -118,7 +118,12 @@ pub enum Message {
 /// Whether the checksum of a message between `src` and `dst` is right. `message` is the whole
 /// ICMPv6 message.
 pub fn verify(src: Ipv6Addr, dst: Ipv6Addr, message: &[u8]) -> bool {
-    let pseudo = pseudo_v6(&src.octets(), &dst.octets(), protocol::ICMPV6, message.len() as u32);
+    let pseudo = pseudo_v6(
+        &src.octets(),
+        &dst.octets(),
+        protocol::ICMPV6,
+        message.len() as u32,
+    );
     pseudo.bytes(message).fold() == 0xffff
 }
 
@@ -130,19 +135,31 @@ impl Message {
         let (id, seq) = (get16(message, 4), get16(message, 6));
         Ok(match kind {
             kind::DESTINATION_UNREACHABLE => Message::DestinationUnreachable { code },
-            kind::PACKET_TOO_BIG if code == 0 => Message::PacketTooBig { mtu: get32(message, 4) },
+            kind::PACKET_TOO_BIG if code == 0 => Message::PacketTooBig {
+                mtu: get32(message, 4),
+            },
             kind::TIME_EXCEEDED => Message::TimeExceeded { code },
-            kind::PARAMETER_PROBLEM => Message::ParameterProblem { code, pointer: get32(message, 4) },
+            kind::PARAMETER_PROBLEM => Message::ParameterProblem {
+                code,
+                pointer: get32(message, 4),
+            },
             kind::ECHO_REQUEST if code == 0 => Message::EchoRequest { id, seq },
             kind::ECHO_REPLY if code == 0 => Message::EchoReply { id, seq },
-            _ => Message::Other { kind, code, rest: [message[4], message[5], message[6], message[7]] },
+            _ => Message::Other {
+                kind,
+                code,
+                rest: [message[4], message[5], message[6], message[7]],
+            },
         })
     }
 
     /// Whether the message reports an error about another packet, which it then quotes.
     pub fn is_error(&self) -> bool {
         match self {
-            Message::DestinationUnreachable { .. } | Message::PacketTooBig { .. } | Message::TimeExceeded { .. } | Message::ParameterProblem { .. } => true,
+            Message::DestinationUnreachable { .. }
+            | Message::PacketTooBig { .. }
+            | Message::TimeExceeded { .. }
+            | Message::ParameterProblem { .. } => true,
             // Types below 128 are errors, known or not (RFC 4443, section 2.1).
             Message::Other { kind, .. } => *kind < 128,
             Message::EchoRequest { .. } | Message::EchoReply { .. } => false,
@@ -152,12 +169,23 @@ impl Message {
     /// Writes the header into the first [`HEADER_LEN`] bytes of `out`, with the checksum of a
     /// message from `src` to `dst` whose bytes behind the header are `payload_len` long and
     /// sum up to `payload`.
-    pub fn emit(&self, src: Ipv6Addr, dst: Ipv6Addr, payload: Sum, payload_len: usize, out: &mut [u8]) {
+    pub fn emit(
+        &self,
+        src: Ipv6Addr,
+        dst: Ipv6Addr,
+        payload: Sum,
+        payload_len: usize,
+        out: &mut [u8],
+    ) {
         let (kind, code, rest) = match *self {
-            Message::DestinationUnreachable { code } => (kind::DESTINATION_UNREACHABLE, code, [0; 4]),
+            Message::DestinationUnreachable { code } => {
+                (kind::DESTINATION_UNREACHABLE, code, [0; 4])
+            }
             Message::PacketTooBig { mtu } => (kind::PACKET_TOO_BIG, 0, mtu.to_be_bytes()),
             Message::TimeExceeded { code } => (kind::TIME_EXCEEDED, code, [0; 4]),
-            Message::ParameterProblem { code, pointer } => (kind::PARAMETER_PROBLEM, code, pointer.to_be_bytes()),
+            Message::ParameterProblem { code, pointer } => {
+                (kind::PARAMETER_PROBLEM, code, pointer.to_be_bytes())
+            }
             Message::EchoRequest { id, seq } => (kind::ECHO_REQUEST, 0, pair(id, seq)),
             Message::EchoReply { id, seq } => (kind::ECHO_REPLY, 0, pair(id, seq)),
             Message::Other { kind, code, rest } => (kind, code, rest),
@@ -166,7 +194,12 @@ impl Message {
         out[1] = code;
         put16(out, 2, 0);
         out[4..8].copy_from_slice(&rest);
-        let pseudo = pseudo_v6(&src.octets(), &dst.octets(), protocol::ICMPV6, (HEADER_LEN + payload_len) as u32);
+        let pseudo = pseudo_v6(
+            &src.octets(),
+            &dst.octets(),
+            protocol::ICMPV6,
+            (HEADER_LEN + payload_len) as u32,
+        );
         let checksum = pseudo.bytes(&out[..HEADER_LEN]).combine(payload).checksum();
         put16(out, 2, checksum);
     }
@@ -180,14 +213,23 @@ fn pair(first: u16, second: u16) -> [u8; 4] {
 /// Writes the checksum of a whole message from `src` to `dst` into its checksum field.
 pub fn fill_checksum(src: Ipv6Addr, dst: Ipv6Addr, message: &mut [u8]) {
     put16(message, 2, 0);
-    let pseudo = pseudo_v6(&src.octets(), &dst.octets(), protocol::ICMPV6, message.len() as u32);
+    let pseudo = pseudo_v6(
+        &src.octets(),
+        &dst.octets(),
+        protocol::ICMPV6,
+        message.len() as u32,
+    );
     let checksum = pseudo.bytes(message).checksum();
     put16(message, 2, checksum);
 }
 
 /// `Err(Checksum)` unless the checksum of the message is right.
 pub fn check(src: Ipv6Addr, dst: Ipv6Addr, message: &[u8]) -> Result<()> {
-    if verify(src, dst, message) { Ok(()) } else { Err(Error::Checksum) }
+    if verify(src, dst, message) {
+        Ok(())
+    } else {
+        Err(Error::Checksum)
+    }
 }
 
 #[cfg(test)]
@@ -198,16 +240,38 @@ mod tests {
 
     #[test]
     fn an_echo_request_is_written_with_its_pseudo_header() {
-        let (src, dst): (Ipv6Addr, Ipv6Addr) = ("fe80::1".parse().unwrap(), "fe80::2".parse().unwrap());
+        let (src, dst): (Ipv6Addr, Ipv6Addr) =
+            ("fe80::1".parse().unwrap(), "fe80::2".parse().unwrap());
         let mut out = [0u8; 12];
         out[8..].copy_from_slice(b"ping");
-        Message::EchoRequest { id: 0x1234, seq: 1 }.emit(src, dst, Sum::ZERO.bytes(b"ping"), 4, &mut out);
+        Message::EchoRequest { id: 0x1234, seq: 1 }.emit(
+            src,
+            dst,
+            Sum::ZERO.bytes(b"ping"),
+            4,
+            &mut out,
+        );
         // fe80 twice, 1 and 2, length 12, next header 58, then the message itself.
-        let expected = !Sum::ZERO.word(0xfe80).word(0xfe80).word(1).word(2).word(12).word(58).word(0x8000).word(0x1234).word(1).word(0x7069).word(0x6e67).fold();
+        let expected = !Sum::ZERO
+            .word(0xfe80)
+            .word(0xfe80)
+            .word(1)
+            .word(2)
+            .word(12)
+            .word(58)
+            .word(0x8000)
+            .word(0x1234)
+            .word(1)
+            .word(0x7069)
+            .word(0x6e67)
+            .fold();
         assert_eq!(get16(&out, 2), expected);
         assert!(verify(src, dst, &out));
         assert!(!verify(dst, "fe80::3".parse().unwrap(), &out));
-        assert_eq!(Message::parse(&out), Ok(Message::EchoRequest { id: 0x1234, seq: 1 }));
+        assert_eq!(
+            Message::parse(&out),
+            Ok(Message::EchoRequest { id: 0x1234, seq: 1 })
+        );
         out[2] = 0;
         out[3] = 0;
         fill_checksum(src, dst, &mut out);
@@ -219,12 +283,35 @@ mod tests {
     #[test]
     fn errors_are_told_from_the_rest() {
         assert!(Message::PacketTooBig { mtu: 1280 }.is_error());
-        assert!(Message::Other { kind: 100, code: 0, rest: [0; 4] }.is_error());
-        assert!(!Message::Other { kind: kind::NEIGHBOR_SOLICIT, code: 0, rest: [0; 4] }.is_error());
+        assert!(
+            Message::Other {
+                kind: 100,
+                code: 0,
+                rest: [0; 4]
+            }
+            .is_error()
+        );
+        assert!(
+            !Message::Other {
+                kind: kind::NEIGHBOR_SOLICIT,
+                code: 0,
+                rest: [0; 4]
+            }
+            .is_error()
+        );
         assert!(!Message::EchoReply { id: 1, seq: 1 }.is_error());
-        assert_eq!(Message::parse(&[2, 0, 0, 0, 0, 0, 5, 0]), Ok(Message::PacketTooBig { mtu: 1280 }));
-        assert!(matches!(Message::parse(&[128, 1, 0, 0, 0, 0, 0, 0]), Ok(Message::Other { .. })));
-        assert_eq!(Message::parse(&[128, 0, 0, 0, 0, 0, 0]), Err(Error::Truncated));
+        assert_eq!(
+            Message::parse(&[2, 0, 0, 0, 0, 0, 5, 0]),
+            Ok(Message::PacketTooBig { mtu: 1280 })
+        );
+        assert!(matches!(
+            Message::parse(&[128, 1, 0, 0, 0, 0, 0, 0]),
+            Ok(Message::Other { .. })
+        ));
+        assert_eq!(
+            Message::parse(&[128, 0, 0, 0, 0, 0, 0]),
+            Err(Error::Truncated)
+        );
     }
 
     fn message() -> impl Strategy<Value = Message> {
@@ -232,10 +319,12 @@ mod tests {
             any::<u8>().prop_map(|code| Message::DestinationUnreachable { code }),
             any::<u32>().prop_map(|mtu| Message::PacketTooBig { mtu }),
             any::<u8>().prop_map(|code| Message::TimeExceeded { code }),
-            any::<(u8, u32)>().prop_map(|(code, pointer)| Message::ParameterProblem { code, pointer }),
+            any::<(u8, u32)>()
+                .prop_map(|(code, pointer)| Message::ParameterProblem { code, pointer }),
             any::<(u16, u16)>().prop_map(|(id, seq)| Message::EchoRequest { id, seq }),
             any::<(u16, u16)>().prop_map(|(id, seq)| Message::EchoReply { id, seq }),
-            (130u8..=255, any::<u8>(), any::<[u8; 4]>()).prop_map(|(kind, code, rest)| Message::Other { kind, code, rest }),
+            (130u8..=255, any::<u8>(), any::<[u8; 4]>())
+                .prop_map(|(kind, code, rest)| Message::Other { kind, code, rest }),
         ]
     }
 

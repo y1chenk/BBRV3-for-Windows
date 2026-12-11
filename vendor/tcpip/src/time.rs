@@ -95,7 +95,10 @@ mod tests {
     fn time_adds_up_and_never_wraps() {
         let start = Instant::from_millis(5);
         assert_eq!(start.as_nanos(), 5_000_000);
-        assert_eq!(start + Duration::from_micros(3), Instant::from_micros(5_003));
+        assert_eq!(
+            start + Duration::from_micros(3),
+            Instant::from_micros(5_003)
+        );
         assert_eq!(Instant::from_secs(2) - start, Duration::from_millis(1_995));
         assert_eq!(start - Instant::from_secs(2), Duration::ZERO);
         assert_eq!(start.before(Duration::from_secs(1)), Instant::ZERO);
